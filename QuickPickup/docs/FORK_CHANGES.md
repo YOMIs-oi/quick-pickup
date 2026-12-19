@@ -88,6 +88,15 @@
 - `PddPage.readIdentityExpanded/collapseIdentityZoom`、`CainiaoPage.readIdentityExpanded/collapseIdentityZoom`、`JdPage/JdIdentityCard.readIdentityExpanded/collapseIdentityZoom/refreshZoomBounds` 提供读取与还原；JD 在放大后 140ms 调用 `refreshZoomBounds()`，按新的 `results` 高度更新 `HandyJdIdentity.setAvailable`。`goBack()` 在放大时先收回，`setFullPageMode(true)` 在放大时先收回；`updateNavigationEnabled` 在放大时禁用翻页滑动。`onPause/onResume/onDestroy` 启停 zoom 轮询。
 - 版本升至 `0.10.1-quick6`（48）。
 
+## 1.6 原生弹窗与后台手动查询（0.11.0-quick7）
+
+- 标题栏新增 `dashboardAdd`（“＋添加”），点击 `MainActivity.showAddWaybillDialog()` 打开原生 AlertDialog：上选淘宝 / 拼多多，中间 `EditText` 输入 5–32 位字母 / 数字并校验，下方取消 / 确定。说明文案明确“只加入本软件的‘手动查询’，不会写入平台待取列表”；菜鸟、京东没有官方按单号查取件码入口，不提供假入口并提示原因。
+- 新增 `WaybillQueryManager.java`：在 `MainActivity.buildUi()` 末尾创建并添加到根布局的 1×1 不可见 WebView（同 CookieManager 登录态）。`query()` 对应淘宝 `TAOBAO_ADD_PACKAGE_ENTRY` 与拼多多 `https://m.pinduoduo.net/mdkd/add-package`；JS 自动设置官方页面输入框（`#J-search` 回车 / `#id111s` + `.submit-btn`），轮询页面可见文本直到超时 30 秒。检测 URL 的 login/passport 以及淘宝未登录提示“您需要登录才能继续访问”，输入框不存在、网络错误、SSL 失败等都有明确失败提示，不写入记录。
+- 新增 `WaybillResultParser.java`（public，纯 Java，可单测）：从官方页面可见文本优先提取“取件码”标签后的字母数字 / 货架号，其次匹配带连字符的取件码并优先取运单号之后最近的一个；排除运单号本身、中文片段和纯标签文字，提取驿站 / 快递柜等地点行。识别不到时返回 null，不伪造结果。
+- `MainActivity.onWaybillQueryResult()`：成功时构造 `ManualQuery`（platform / waybill / code / station / detail）写入 `SharedPreferences` 的 `manual_queries`，并 `renderParcelList()`；卡片来源徽标为“手动查询 · 淘宝 / 拼多多”，与官方来源同样按 `waybill:` key 去重（已有官方条目时不重复显示手动卡），持久化在本机并在重启后加载。长按手动查询卡片可确认删除本机记录（`confirmRemoveManualQuery`），不影响官方账号。
+- 待取列表脚注更新为说明手动查询仅存本机、不代表官方待取；并新增 `截图/07-手动查询取件码-合成测试数据.png`、`截图/08-查询取件码弹窗.png`（均为合成示例）。
+- 新增 `tests/WaybillResultParserTest.java`，并在 `build-android.ps1` 的 Java 回归列表与测试运行中登记（`WaybillResultParser` 也在测试 javac 列表）。版本升至 `0.11.0-quick7`（49）。
+
 ## 2. 主界面与快捷入口
 
 修改 `MainActivity.java`：
@@ -99,7 +108,7 @@
 
 修改 `AndroidManifest.xml` / `strings.xml` / `xml/shortcuts.xml` / `drawable/ic_my_codes.xml` / `styles.xml`：
 
-- `applicationId` 仍为 `com.fairycrane.handycode`，当前版本为 `0.10.1-quick6`（48），应用名改为“取件快码”；
+- `applicationId` 仍为 `com.fairycrane.handycode`，当前版本为 `0.11.0-quick7`（49），应用名改为“取件快码”；
 - 注册两个 `exported=false` 的内部 Activity；
 - 静态快捷方式从 2 个补全为 5 个：菜鸟、淘宝、拼多多、京东、我的身份码；前四个仍复用 `MainActivity` 的 `provider` extra，我的身份码使用 `open_my_codes=1` 字符串 extra（避免 AAPT 对 shortcut `<extra android:valueType>` 的枚举校验问题）。
 

@@ -138,7 +138,7 @@ public final class MainActivity extends Activity {
     private FrameLayout identityFrame;
     private LinearLayout identityBadge;
     private ImageView identityBadgeIcon;
-    private TextView identityBadgeLabel, brandTitle, fullPageToggle, dashboardTitle, dashboardSummary, dashboardRefresh;
+    private TextView identityBadgeLabel, brandTitle, fullPageToggle, dashboardTitle, dashboardSummary, dashboardRefresh, dashboardAdd;
     private LinearLayout dashboardSwitchRow, dashboardPanel, parcelList;
     private ScrollView parcelScroll;
     private final LinearLayout[] platformTabItems = new LinearLayout[PAGE_COUNT];
@@ -152,6 +152,10 @@ public final class MainActivity extends Activity {
     private boolean parcelPolling, fullPageMode, zoomPolling, zoomCheckPending, zoomExpanded;
     private String parcelListSignature = "";
     private int parcelRefreshGeneration;
+    private WaybillQueryManager waybillQueryManager;
+    private final java.util.List<ManualQuery> manualQueries = new java.util.ArrayList<>();
+    private static final String KEY_MANUAL_QUERIES = "manual_queries";
+    private String activeQueryPlatform = "", activeQueryWaybill = "";
     private final boolean[] signedIn = new boolean[PAGE_COUNT];
     private SwitchMotion switchMotion;
     private android.animation.ValueAnimator switchAnimation;
@@ -340,6 +344,10 @@ public final class MainActivity extends Activity {
         if (dashboardRefresh != null) {
             dashboardRefresh.setTextColor(AppTheme.accentText(dark));
             dashboardRefresh.setBackground(background(AppTheme.elevated(dark), 17));
+        }
+        if (dashboardAdd != null) {
+            dashboardAdd.setTextColor(AppTheme.accentText(dark));
+            dashboardAdd.setBackground(background(AppTheme.elevated(dark), 17));
         }
         updateDashboardSelection(dark);
         renderParcelList();
@@ -759,6 +767,8 @@ public final class MainActivity extends Activity {
         bottomBar.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
             if (b - t != ob - ot) root.requestApplyInsets();
         });
+        loadManualQueries();
+        waybillQueryManager = new WaybillQueryManager(this, root, this::onWaybillQueryResult);
         applyDashboardPageMode(!fullPageMode);
         updateDashboardSelection();
         renderParcelList();
@@ -844,6 +854,15 @@ public final class MainActivity extends Activity {
         titles.addView(dashboardTitle);
         titles.addView(dashboardSummary, summaryLp);
         top.addView(titles, new LinearLayout.LayoutParams(0, -2, 1f));
+        dashboardAdd = label("＋添加", 12, AppTheme.accentText(dark), true);
+        dashboardAdd.setGravity(Gravity.CENTER);
+        dashboardAdd.setPadding(dp(11), 0, dp(11), 0);
+        dashboardAdd.setBackground(background(AppTheme.elevated(dark), 17));
+        dashboardAdd.setContentDescription("输入快递单号，用淘宝或拼多多官方页面查询取件码");
+        dashboardAdd.setOnClickListener(v -> showAddWaybillDialog());
+        LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(-2, dp(34));
+        addLp.setMarginEnd(dp(6));
+        top.addView(dashboardAdd, addLp);
         dashboardRefresh = label("刷新", 12, AppTheme.accentText(dark), true);
         dashboardRefresh.setGravity(Gravity.CENTER);
         dashboardRefresh.setPadding(dp(12), 0, dp(12), 0);
@@ -1084,7 +1103,228 @@ public final class MainActivity extends Activity {
         groups.add(parcelSnapshots.get("菜鸟 · 淘宝"));
         groups.add(parcelSnapshots.get("拼多多"));
         groups.add(parcelSnapshots.get("京东"));
-        return PickupEntry.merge(groups);
+        java.util.List<PickupEntry> merged = PickupEntry.merge(groups);
+        java.util.List<PickupEntry> manual = PickupEntry.merge(
+            java.util.Collections.singletonList(manualQueryEntries()));
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        for (PickupEntry entry : merged) keys.add(entry.key);
+        for (PickupEntry entry : manual) {
+            if (keys.add(entry.key)) merged.add(entry);
+        }
+        return merged;
+    }
+
+    private static String platformDisplayName(String platform) {
+        return "pdd".equals(platform) ? "拼多多" : "淘宝";
+    }
+
+    private java.util.List<PickupEntry> manualQueryEntries() {
+        java.util.List<PickupEntry> result = new java.util.ArrayList<>();
+        for (ManualQuery query : manualQueries) {
+            if (query.code.isEmpty()) continue;
+            try {
+                JSONArray rows = new JSONArray();
+                org.json.JSONObject row = new org.json.JSONObject();
+                row.put("key", "waybill:" + query.waybill.toUpperCase(java.util.Locale.ROOT));
+                row.put("code", query.code);
+                row.put("station", query.station.isEmpty()
+                    ? "手动查询 · " + platformDisplayName(query.platform) : query.station);
+                row.put("detail", query.detail);
+                rows.put(row);
+                result.addAll(PickupEntry.fromJson("手动查询 · " + platformDisplayName(query.platform), rows));
+            } catch (org.json.JSONException ignored) {}
+        }
+        return result;
+    }
+
+    private void loadManualQueries() {
+        manualQueries.clear();
+        String raw = getSharedPreferences(PREF_UI, MODE_PRIVATE).getString(KEY_MANUAL_QUERIES, "");
+        if (raw.isEmpty()) return;
+        try {
+            JSONArray rows = new JSONArray(raw);
+            for (int i = 0; i < rows.length(); i++) {
+                org.json.JSONObject row = rows.optJSONObject(i);
+                if (row == null) continue;
+                ManualQuery query = new ManualQuery(row.optString("platform"), row.optString("waybill"),
+                    row.optString("code"), row.optString("station"), row.optString("detail"));
+                if (!query.waybill.isEmpty() && !query.code.isEmpty()) manualQueries.add(query);
+            }
+        } catch (org.json.JSONException ignored) {}
+    }
+
+    private void saveManualQueries() {
+        JSONArray rows = new JSONArray();
+        for (ManualQuery query : manualQueries) {
+            try {
+                org.json.JSONObject row = new org.json.JSONObject();
+                row.put("platform", query.platform);
+                row.put("waybill", query.waybill);
+                row.put("code", query.code);
+                row.put("station", query.station);
+                row.put("detail", query.detail);
+                rows.put(row);
+            } catch (org.json.JSONException ignored) {}
+        }
+        getSharedPreferences(PREF_UI, MODE_PRIVATE).edit().putString(KEY_MANUAL_QUERIES, rows.toString()).apply();
+    }
+
+    private void showAddWaybillDialog() {
+        if (waybillQueryManager != null && waybillQueryManager.isBusy()) {
+            android.widget.Toast.makeText(this, "上一个单号还在查询，请稍候", android.widget.Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (isFinishing() || isDestroyed()) return;
+        final boolean dark = isDark();
+        final int ink = AppTheme.ink(dark), muted = AppTheme.muted(dark), surface = AppTheme.surface(dark);
+        final String[] platform = {"taobao"};
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20), dp(18), dp(20), dp(14));
+        content.setBackground(background(surface, 20));
+        TextView title = label("查询取件码", 18, ink, true);
+        content.addView(title);
+        TextView description = label("输入快递单号，用官方页面在后台查询。结果只加入本软件的“手动查询”，不会写入平台待取列表。",
+            12, muted, false);
+        description.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams descriptionLp = new LinearLayout.LayoutParams(-1, -2);
+        descriptionLp.topMargin = dp(6);
+        content.addView(description, descriptionLp);
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams tabsLp = new LinearLayout.LayoutParams(-1, dp(42));
+        tabsLp.topMargin = dp(14);
+        content.addView(tabs, tabsLp);
+        TextView taobaoTab = label("淘宝", 14, AppTheme.accentText(dark), true);
+        TextView pddTab = label("拼多多", 14, muted, true);
+        TextView[] platformTabs = {taobaoTab, pddTab};
+        Runnable updateTabs = () -> {
+            boolean taobao = "taobao".equals(platform[0]);
+            taobaoTab.setTextColor(taobao ? AppTheme.accentText(dark) : muted);
+            pddTab.setTextColor(!taobao ? AppTheme.accentText(dark) : muted);
+            taobaoTab.setBackground(background(taobao ? AppTheme.elevated(dark) : Color.TRANSPARENT, 16));
+            pddTab.setBackground(background(!taobao ? AppTheme.elevated(dark) : Color.TRANSPARENT, 16));
+        };
+        for (int i = 0; i < platformTabs.length; i++) {
+            final String value = i == 0 ? "taobao" : "pdd";
+            TextView tab = platformTabs[i];
+            tab.setGravity(Gravity.CENTER);
+            tab.setClickable(true);
+            tab.setOnClickListener(v -> { platform[0] = value; updateTabs.run(); });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+            lp.setMargins(dp(3), 0, dp(3), 0);
+            tabs.addView(tab, lp);
+        }
+        updateTabs.run();
+        TextView platformNote = label("菜鸟、京东官方页面没有按单号查取件码的入口；查询结果请以官方页面为准。",
+            11, muted, false);
+        LinearLayout.LayoutParams noteLp = new LinearLayout.LayoutParams(-1, -2);
+        noteLp.topMargin = dp(6);
+        content.addView(platformNote, noteLp);
+        android.widget.EditText input = new android.widget.EditText(this);
+        input.setSingleLine(true);
+        input.setHint("输入快递单号（5–32 位字母或数字）");
+        input.setHintTextColor(muted);
+        input.setTextColor(ink);
+        input.setTextSize(16);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+            | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(32)});
+        input.setPadding(dp(14), dp(11), dp(14), dp(11));
+        GradientDrawable inputBg = background(surface, 12);
+        inputBg.setStroke(dp(1), AppTheme.border(dark));
+        input.setBackground(inputBg);
+        LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(-1, -2);
+        inputLp.topMargin = dp(12);
+        content.addView(input, inputLp);
+        TextView error = label("", 12, AppTheme.accentText(dark), false);
+        error.setVisibility(View.GONE);
+        LinearLayout.LayoutParams errorLp = new LinearLayout.LayoutParams(-1, -2);
+        errorLp.topMargin = dp(6);
+        content.addView(error, errorLp);
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams buttonsLp = new LinearLayout.LayoutParams(-1, dp(42));
+        buttonsLp.topMargin = dp(10);
+        content.addView(buttons, buttonsLp);
+        TextView cancel = label("取消", 14, muted, true);
+        TextView confirm = label("确定", 14, Color.WHITE, true);
+        cancel.setGravity(Gravity.CENTER);
+        confirm.setGravity(Gravity.CENTER);
+        cancel.setBackground(background(AppTheme.elevated(dark), 18));
+        confirm.setBackground(background(AppTheme.ACCENT, 18));
+        buttons.addView(cancel, new LinearLayout.LayoutParams(0, dp(42), 1f));
+        LinearLayout.LayoutParams confirmLp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        confirmLp.setMarginStart(dp(10));
+        buttons.addView(confirm, confirmLp);
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(content).create();
+        dialog.setCanceledOnTouchOutside(true);
+        cancel.setOnClickListener(v -> dialog.dismiss());
+        confirm.setOnClickListener(v -> {
+            String waybill = input.getText().toString().replaceAll("\\s+", "").replace("-", "")
+                .toUpperCase(java.util.Locale.ROOT);
+            if (!waybill.matches("[A-Z0-9]{5,32}")) {
+                error.setText("请输入 5–32 位字母或数字的完整快递单号");
+                error.setVisibility(View.VISIBLE);
+                return;
+            }
+            if (waybillQueryManager == null || waybillQueryManager.isBusy()) {
+                error.setText("上一个查询还在进行，请稍候");
+                error.setVisibility(View.VISIBLE);
+                return;
+            }
+            dialog.dismiss();
+            queryWaybill(platform[0], waybill);
+        });
+        dialog.show();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+        }
+    }
+
+    private void queryWaybill(String platform, String waybill) {
+        activeQueryPlatform = platform;
+        activeQueryWaybill = waybill;
+        android.widget.Toast.makeText(this, "正在后台查询，请稍候…", android.widget.Toast.LENGTH_SHORT).show();
+        waybillQueryManager.query(platform, waybill, this::onWaybillQueryResult);
+    }
+
+    private void onWaybillQueryResult(WaybillQueryManager.Result result) {
+        String platform = activeQueryPlatform;
+        String waybill = activeQueryWaybill;
+        if (!result.success || result.code.isEmpty()) {
+            android.widget.Toast.makeText(this,
+                result.message.isEmpty() ? "没有查到取件码，请稍后重试" : result.message,
+                android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        for (int i = manualQueries.size() - 1; i >= 0; i--) {
+            ManualQuery old = manualQueries.get(i);
+            if (old.platform.equals(platform) && old.waybill.equalsIgnoreCase(waybill)) manualQueries.remove(i);
+        }
+        manualQueries.add(0, new ManualQuery(platform, waybill, result.code, result.station, result.detail));
+        saveManualQueries();
+        parcelListSignature = "";
+        renderParcelList();
+        android.widget.Toast.makeText(this, "已查到取件码：" + result.code + "（手动查询）",
+            android.widget.Toast.LENGTH_LONG).show();
+    }
+
+    private void confirmRemoveManualQuery(PickupEntry entry) {
+        new AlertDialog.Builder(this).setTitle("删除手动查询？")
+            .setMessage("只删除本机的这条手动查询记录，不会影响平台账号中的快递。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("删除", (dialog, which) -> {
+                for (int i = manualQueries.size() - 1; i >= 0; i--) {
+                    ManualQuery query = manualQueries.get(i);
+                    if (entry.key.equals("waybill:" + query.waybill.toUpperCase(java.util.Locale.ROOT))) {
+                        manualQueries.remove(i);
+                    }
+                }
+                saveManualQueries();
+                parcelListSignature = "";
+                renderParcelList();
+            }).show();
     }
 
     private String parcelSignature(java.util.List<PickupEntry> merged) {
@@ -1134,7 +1374,8 @@ public final class MainActivity extends Activity {
             }
         }
         TextView footnote = label("同一运单出现在多个平台时只显示一次。淘宝与菜鸟共用同一份官方待取列表；"
-            + "登录、添加包裹、管理手机号或退出请点右上角“完整页面”。", 11, AppTheme.muted(dark), false);
+            + "“＋添加”按单号查到的结果标为“手动查询”，只存本机、不代表写入官方待取列表，长按可从本机删除。"
+            + "登录、管理手机号或退出请点右上角“完整页面”。", 11, AppTheme.muted(dark), false);
         footnote.setLineSpacing(dp(2), 1f);
         footnote.setPadding(dp(4), dp(8), dp(4), dp(8));
         LinearLayout.LayoutParams footLp = new LinearLayout.LayoutParams(-1, -2);
@@ -1184,6 +1425,12 @@ public final class MainActivity extends Activity {
         card.setContentDescription((entry.station.isEmpty() ? "" : entry.station + "，")
             + (entry.code.isEmpty() ? "暂无取件码" : "取件码 " + entry.code)
             + "，来源 " + entry.sourceLabel());
+        if (entry.sourceLabel().contains("手动查询")) {
+            card.setOnLongClickListener(v -> {
+                confirmRemoveManualQuery(entry);
+                return true;
+            });
+        }
         return card;
     }
 
@@ -2428,6 +2675,7 @@ public final class MainActivity extends Activity {
         pddPage.destroyPage();
         jdPage.destroyPage();
         cainiaoPage.resetSessionView();
+        if (waybillQueryManager != null) waybillQueryManager.destroy();
         closePopup();
         if (browser != null) {
             browserFrame.removeView(browser);
@@ -2435,5 +2683,17 @@ public final class MainActivity extends Activity {
             browser = null;
         }
         super.onDestroy();
+    }
+
+    private static final class ManualQuery {
+        final String platform, waybill, code, station, detail;
+
+        ManualQuery(String platform, String waybill, String code, String station, String detail) {
+            this.platform = platform == null ? "" : platform;
+            this.waybill = waybill == null ? "" : waybill;
+            this.code = code == null ? "" : code;
+            this.station = station == null ? "" : station;
+            this.detail = detail == null ? "" : detail;
+        }
     }
 }

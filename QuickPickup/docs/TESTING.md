@@ -17,17 +17,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Q:\QuickPickup\build-android
 结果：
 
 - 退出码 `0`，完成 `aapt2 → javac → 回归 → D8 → zipalign → apksigner` 全部 6 步。
-- 26 行以 `PASS` 开头的回归输出全部通过，包括：
+- 27 行以 `PASS` 开头的回归输出全部通过，包括：
   - 新增 `CustomCodeStoreTest`：`PASS: CustomCodeStore 30 local import/privacy checks`；
   - 新增 `ImageFitTest`：`PASS: ImageFit 4-direction fit and centering checks`；
   - 上游 Java 回归：URL 白名单、导航、广告 / 登录门禁、拼多多 bundle 适配、切页几何、待取页面刷新、退出隔离等；
   - 新增 `tests/dashboard-parcels.test.mjs`：淘宝投影取件码 / 菜鸟共用列表和拼多多的源 DOM 提取、相同运单得到相同去重 key、`data-hc-parcels-only` 不作为第二个来源；
+  - 新增 `tests/WaybillResultParserTest.java`：淘宝 / 拼多多的取件码标签解析、跨行取件码、驿站 / 快递柜识别、多个取件码时优先取运单号之后的最近一个、未就绪 / 无结果 / 运单号不能误当取件码；
   - 上游全部 22 个 `tests/*.test.mjs` 文件：菜鸟 / 淘宝 / 拼多多 / 京东页面投影、登录协议、订单 / 身份码提取、扫码可见性、主题、加载与刷新恢复等。
 - 另有若干不以 `PASS` 开头但也通过的检查计数（如 `Site clearing queue/policy: 17 checks passed` 等）。
-- `aapt2 dump badging`：`package: name='com.fairycrane.handycode' versionCode='48' versionName='0.10.1-quick6'`；`sdkVersion:'26'`；`targetSdkVersion:'35'`；`application-label:'取件快码'`。
+- `aapt2 dump badging`：`package: name='com.fairycrane.handycode' versionCode='49' versionName='0.11.0-quick7'`；`sdkVersion:'26'`；`targetSdkVersion:'35'`；`application-label:'取件快码'`。
 - `aapt2 dump permissions`：仅 `android.permission.INTERNET`。
 - `apksigner verify --verbose`：v2 = true，v3 = true；`Release` 构建的 `android:debuggable` 检查通过。
-- 最终 APK：`dist/PickupCode-0.10.1-quick6-release.apk`，641952 字节，SHA-256 `57806214a7d08c7a63844ba8807b01742fd840cb603f1722e10e80280266dfa1`。
+- 最终 APK：`dist/PickupCode-0.11.0-quick7-release.apk`，650144 字节，SHA-256 `590c34b50f369c5a43a6e10116222526e64e01fe5f1ff09908f268baaff0bbee`。
 - 签名证书 SHA-256（本地生成，非商店发布密钥）：`8ca251576eca8c32b7c794155b31531e2998d9f88d4eda363362d4697ce5903e`。
 - 源码构建自检：0.9.x 曾在解压到空目录的源码副本中执行 `npm ci --ignore-scripts`，并使用本机同一把 `.local/debug.keystore` 完成 Release 构建。0.10.0 的源码包由本轮已完整构建、回归的同一份工作区源码重新打包，并核对了压缩包与构建源文件一致。公开仓库和公开源码包不包含 `.local` 签名密钥；重新构建前请按 README 自行生成或提供本机签名密钥。重建 APK 会因 ZIP 时间戳不同而哈希变化；安装请以“发布”文件夹的 APK 和对应 `.sha256` 为准。
 
@@ -88,6 +89,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Q:\QuickPickup\build-android
 - 用户反馈后的修正复测（API 35 模拟器，1080×2400 / 420dpi）：最终 Release 覆盖安装后选择“京东”，身份码框顶部只显示“JD 京东身份码”，下方没有残留的原“身份码”标题；原来从框下面露出来的 JD 待取卡片也不再出现。四平台标题隐藏规则分别在淘宝 / 菜鸟合并页、拼多多页、菜鸟布局页与 JD 原生标题上实现；`MainActivity.buildUi()` 启动时即调用 `applyDashboardPageMode(!fullPageMode)`，`jdPage.setDashboardMode(true)` 首屏生效。
 - 点击放大的验证（调试测试副本，不进入交付物）：在拼多多 WebView 中注入一个用于测试的身份码 `<img aria-expanded>` 和同版本 `pickup-motion.js`，用 `HandyPickupMotion.bindZoom` / `replace` / `setExpanded(true)` 模拟真实点击放大。原生 250ms 状态轮询检测到 `aria-expanded=true` 后，将身份码区域从 280dp 收起裁剪改为占满页面，实测 `window.innerHeight` 从 `280` 变为 `781`，平台切换条与待取列表隐藏；调用 `setExpanded(false)` 后原生恢复 280dp 仪表盘和切换条 / 列表。验证仅证明原生放大容器和恢复逻辑及同一份 `pickup-motion.js` 在测试 DOM 上可工作；**真实淘宝 / 菜鸟 / 拼多多 / 京东账号登录后的身份码点击未实测**。JD 额外调用 `refreshZoomBounds()` 把放大可用高度交给 `HandyJdIdentity.setAvailable`，此分支与真实 JD 身份码的联调仍待真实账号验收。
 - 本轮 `build-android.ps1 -Configuration Release` 退出码 `0`，26 行 PASS 回归全部通过；`aapt2 badging` 版本 `48 / 0.10.1-quick6`，权限仍只有 `INTERNET`。
+
+## 2.6 手动查询取件码（0.11.0-quick7）
+
+- Release 构建退出码 `0`，27 行 PASS（含新增的取件码文本解析测试）；最终 APK versionCode `49` / versionName `0.11.0-quick7`，仅 `INTERNET` 权限。
+- Android 15 模拟器（1080×2400 / 420dpi）安装最终 Release 并清空数据：待取标题栏出现“＋添加”。点击打开原生弹窗：标题“查询取件码”、两个平台选项“淘宝 / 拼多多”、单号输入框、取消与确定；输入 `YT1234567890123` 并确定（因软键盘弹出，按钮实测坐标移到 [553,1031][999,1141] 后点击）后弹窗关闭，显示“正在后台查询，请稍候…”。约 30 秒后弹出无结果提示，未向列表写入假记录，无 `FATAL EXCEPTION`。未登录的隐藏查询页显示“您需要登录才能继续访问”，之后已增加基于页面文本的提前识别，但该最后修改后的快速失败提示未重新在模拟器上逐字捕获；最终 Release APK 在修改后重新构建通过。
+- 在独立测试副本（不进入交付物）中向本机记录预置一条合成 `ManualQuery` 并走真实保存路径：重启前后列表都显示卡片，驿站“示例大学东区取件驿站”、取件码“1-2-3456”、右上角来源“手动查询 · 淘宝”及单号 `TEST0000000001`，确认手动卡片渲染和 SharedPreferences 重启保留。该条数据是合成的，不是从官方查询页实际获得的。
+- **未覆盖（核心边界）**：没有真实淘宝 / 拼多多账号，未能实际跑完“登录 → 官方页接收单号 → 官方返回取件码 → 解析并显示”的成功链路。输入框选择器来自官方公开页面 HTML（淘宝 `#J-search`、拼多多 `#id111s` / `.submit-btn`）；如果官方改版、需要短信 / 图形验证或结果文本不符合预期，查询会提示失败而不会生成卡片。对隐藏 WebView 的不可见性 / cookie 共享仅在代码层确认；其无障碍文本在模拟器 `uiautomator` 中仍可能被枚举，界面截图未见其显示。真实的成功提示、长按删除与关闭应用后继续查询等未逐一实机验收。
 
 ## 3. 静态检查 / 未覆盖范围
 
