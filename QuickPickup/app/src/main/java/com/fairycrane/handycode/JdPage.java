@@ -66,9 +66,59 @@ final class JdPage extends FrameLayout {
     private final Skeleton skeleton;
     private WebView web;
     private boolean dark, paused = true, destroyed, prewarming, polling, inFlight, loading = true;
+    private boolean dashboardMode;
     private Runnable onSettled;
 
     void setOnSettled(Runnable listener) { onSettled = listener; }
+
+    void setDashboardMode(boolean value) {
+        dashboardMode = value;
+        updatePresentation();
+    }
+
+    /** Read-only projection of the official order rows for the unified list. */
+    JSONArray dashboardParcels() {
+        if (lastSnapshot.isEmpty()) return null;
+        JSONArray result = new JSONArray();
+        try {
+            JSONArray rows = new JSONObject(lastSnapshot).optJSONArray("orders");
+            if (rows == null) return result;
+            for (int index = 0; index < rows.length(); index++) {
+                JSONObject order = rows.optJSONObject(index);
+                if (order == null) continue;
+                String code = order.optString("code");
+                String status = order.optString("status");
+                boolean arrived = order.optBoolean("arrived")
+                    || status.contains("待取") || status.contains("待自提") || status.contains("待提货");
+                if (code.isEmpty() && !arrived) continue;
+                String id = order.optString("id");
+                String station = order.optString("station");
+                String name = order.optString("name", "京东订单");
+                String detail = order.optString("detail");
+                String summary = status;
+                if (!name.isEmpty() && !summary.contains(name)) summary = summary.isEmpty() ? name : summary + " · " + name;
+                if (!detail.isEmpty() && !summary.contains(detail)) summary = summary.isEmpty() ? detail : summary + " · " + detail;
+                JSONObject item = new JSONObject();
+                item.put("key", "jd:" + (!id.isEmpty() ? id : code + "|" + station));
+                item.put("code", code);
+                item.put("station", station);
+                item.put("detail", summary);
+                result.put(item);
+            }
+        } catch (JSONException ignored) {}
+        return result;
+    }
+
+    void refreshFromDashboard() {
+        if (destroyed) return;
+        showPage();
+        reload();
+    }
+
+    void scrollDashboardTop() {
+        results.scrollTo(0, 0);
+        if (web != null && !destroyed) web.evaluateJavascript("window.scrollTo(0,0);", null);
+    }
 
     private void checkSettled() {
         if (loading || (identity.isLoading() && !loginVisible)) return;
@@ -489,6 +539,7 @@ final class JdPage extends FrameLayout {
             web.setImportantForAccessibility(showWeb ? IMPORTANT_FOR_ACCESSIBILITY_AUTO : IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         }
         results.setVisibility(showWeb || identityLogin ? GONE : VISIBLE);
+        card.setVisibility(dashboardMode ? GONE : VISIBLE);
         logout.setVisibility(!showWeb && !identityLogin && (orderSignedIn || identitySignedIn) ? VISIBLE : GONE);
         skeleton.setAnimating(!prewarming && loading && !paused && !showWeb);
     }

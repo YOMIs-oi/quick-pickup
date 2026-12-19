@@ -1,6 +1,6 @@
 # 验证记录
 
-验证日期：2026-12-19。环境：Windows，JDK 21，Android SDK Platform 35 / Build-Tools 36.0.0，Node.js 24.11.0（构建用），官方 Android Emulator 37.3.10 / API 35 x86_64（1080×2400，420 dpi）。
+验证日期：2026-12-19。环境：Windows，JDK 21，Android SDK Platform 35 / Build-Tools 36.0.0，Node.js 24.22.3，Android Emulator 37.4.4.0 / API 35 x86_64（1080×2400，420 dpi）。
 
 ## 1. 自动构建与回归
 
@@ -17,18 +17,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Q:\QuickPickup\build-android
 结果：
 
 - 退出码 `0`，完成 `aapt2 → javac → 回归 → D8 → zipalign → apksigner` 全部 6 步。
-- 25 行以 `PASS` 开头的回归输出全部通过，包括：
+- 26 行以 `PASS` 开头的回归输出全部通过，包括：
   - 新增 `CustomCodeStoreTest`：`PASS: CustomCodeStore 30 local import/privacy checks`；
   - 新增 `ImageFitTest`：`PASS: ImageFit 4-direction fit and centering checks`；
   - 上游 Java 回归：URL 白名单、导航、广告 / 登录门禁、拼多多 bundle 适配、切页几何、待取页面刷新、退出隔离等；
+  - 新增 `tests/dashboard-parcels.test.mjs`：淘宝投影取件码 / 菜鸟共用列表和拼多多的源 DOM 提取、相同运单得到相同去重 key、`data-hc-parcels-only` 不作为第二个来源；
   - 上游全部 22 个 `tests/*.test.mjs` 文件：菜鸟 / 淘宝 / 拼多多 / 京东页面投影、登录协议、订单 / 身份码提取、扫码可见性、主题、加载与刷新恢复等。
 - 另有若干不以 `PASS` 开头但也通过的检查计数（如 `Site clearing queue/policy: 17 checks passed` 等）。
-- `aapt2 dump badging`：`package: name='com.fairycrane.handycode' versionCode='46' versionName='0.9.3-quick4'`；`sdkVersion:'26'`；`targetSdkVersion:'35'`；`application-label:'取件快码'`。
+- `aapt2 dump badging`：`package: name='com.fairycrane.handycode' versionCode='47' versionName='0.10.0-quick5'`；`sdkVersion:'26'`；`targetSdkVersion:'35'`；`application-label:'取件快码'`。
 - `aapt2 dump permissions`：仅 `android.permission.INTERNET`。
 - `apksigner verify --verbose`：v2 = true，v3 = true；`Release` 构建的 `android:debuggable` 检查通过。
-- 最终 APK：`dist/PickupCode-0.9.3-quick4-release.apk`，633687 字节，SHA-256 `bc7ecf733a6c8054ef030de31a066f2619527a566a4cb92580a697def1188cda`。
+- 最终 APK：`dist/PickupCode-0.10.0-quick5-release.apk`，641952 字节，SHA-256 `1c84073ead5130b78d60f1ad6b76542ec29e01c3b329c2e2f85c03b5a1b8dd4e`。
 - 签名证书 SHA-256（本地生成，非商店发布密钥）：`8ca251576eca8c32b7c794155b31531e2998d9f88d4eda363362d4697ce5903e`。
-- 源码构建自检：曾在解压到空目录的源码副本中执行 `npm ci --ignore-scripts`，并使用本机同一把 `.local/debug.keystore` 完成 Release 构建，退出码 `0`，新增测试同样通过。公开仓库和公开源码包不包含 `.local` 签名密钥；重新构建前请按 README 自行生成或提供本机签名密钥。重建 APK 同为 633687 字节，但因 ZIP 时间戳不同哈希会变化；安装请以“发布”文件夹的 APK 和对应 `.sha256` 为准。
+- 源码构建自检：0.9.x 曾在解压到空目录的源码副本中执行 `npm ci --ignore-scripts`，并使用本机同一把 `.local/debug.keystore` 完成 Release 构建。0.10.0 的源码包由本轮已完整构建、回归的同一份工作区源码重新打包，并核对了压缩包与构建源文件一致。公开仓库和公开源码包不包含 `.local` 签名密钥；重新构建前请按 README 自行生成或提供本机签名密钥。重建 APK 会因 ZIP 时间戳不同而哈希变化；安装请以“发布”文件夹的 APK 和对应 `.sha256` 为准。
 
 ## 2. 模拟器界面与交互验收：本地身份码（0.9.0 实测，0.9.1 未改该部分）
 
@@ -73,6 +74,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Q:\QuickPickup\build-android
 - 静态验证最终 DEX / 资源：包含菜鸟说明文案“待取及添加入口由淘宝 / 菜鸟官方流程提供”；不再包含 `HandyCodeParcelsBridge`、`openTaobaoParcelUtilityFromCainiao`、`pendingTaobaoListAction` 或 `ParcelActionListener`。`CainiaoPage.buildParcelsMarkup()` 再次隐藏 `.hc-actions a` 与 `[data-phone-manage]`，只保留刷新按钮；淘宝页添加流程与悬浮返回按钮代码未动。
 - 0.9.3 没有重新跑模拟器界面测试：本轮改动是删除 0.9.2 已验证的跨标签桥接并添加只读说明，仍使用 0.9.1/0.9.2 已验证的待取卡布局；最终 APK 已完成编译、全量回归、签名与包检查，真实账号验收边界同前。
 - 用户反馈说明（不在本版修改）：淘宝 / 菜鸟的“添加包裹”实际打开的是官方运单号查询表单，查询到某个运单不代表官方待取列表会永久保存它，也不代表本应用能替官方写入包裹；只有官方页面返回的待取记录才会显示在列表里。
+
+## 2.4 统一仪表盘与合并待取（0.10.0-quick5）
+
+- 最终 Release 安装到 Android 15 模拟器并清除应用数据后启动：首页为顶部“取件码”框（当前为淘宝），框内左上是“淘宝身份码”图标文字，框下为菜鸟 / 淘宝 / 拼多多 / 京东四个切换项，再下面是“待取包裹 / 四平台合并”及独立刷新按钮；旧底部玻璃导航默认不再占用高度。浅色 / 深色主题都做了截图检查，主题过渡结束后卡片、切换条、标题、刷新按钮和来源徽标颜色正确。
+- 在独立测试副本（不进入交付产物）中放开“仅当 combinedDisplayed 才轮询”的测试条件，用 DevTools 把同一套合并页注入未登录 WebView，然后在官方同构 DOM 中放入**合成数据**（取件码、运单号、姓名、手机号均为测试字符串）。列表实际渲染为独立卡片：驿站名、24sp 取件码、详情行，以及右上角的来源徽标；第一张卡显示“菜鸟 · 淘宝 · 拼多多”（淘宝 / 菜鸟同一运单与拼多多重复，合并为一张），下一张拼多多独有包裹显示“拼多多”。这验证了合并、去重和来源徽标渲染，但**不等于真实账号页面已验证**。
+- 在测试副本中注入 1 条淘宝 / 菜鸟 + 9 条拼多多合成项后：顶部可见 3 张卡和第 4 张的一部分；在列表区域上滑后可见第 5–8 张，身份码框、四平台切换条和列表标题位置不变，确认只有列表内部滚动、页面本身不动。期间无 `FATAL EXCEPTION`。
+- 点四个平台选项中的“菜鸟”：身份码框内徽标与边框内内容换成菜鸟，所选高亮移到菜鸟，待取列表和来源徽标保持不变（在合成数据阶段验证）。这验证了“只有身份码框切换、列表不动”。从仪表盘点“完整页面”：恢复原来的全屏官方页面与底部导航，可看到官方登录页；点“聚合视图”回到仪表盘；系统返回键在完整页面且页面无内部返回时也会先回仪表盘。`我的码`、外观开关和原有页面结构仍可用。
+- 明确未覆盖：没有真实电商账号，没有验证真实登录后的淘宝 / 拼多多 DOM 一定符合本轮合成测试使用的选择器；如果真实页面字段结构不同，提取器可能需要按实际 DOM 调整。合并列表不是私有 API，只读取官方已渲染内容；京东原生取件码提取由 `JdPage.dashboardParcels()` 进入同一原生列表，但其真实有待取订单的展示尚未实测。测试副本与注入数据未进入最终 APK、源码包或文档截图以外的产物。
 
 ## 3. 静态检查 / 未覆盖范围
 

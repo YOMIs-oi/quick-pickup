@@ -557,6 +557,7 @@ html:not(.hc-pdd-source-mode) body>:not(#hc-pdd-shell):not(#hc-pdd-back):not([da
 html[data-hc-theme="dark"] #hc-logout{border-color:#58657a;color:#bcc6d6}
 .hc-pdd-heading{display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-bottom:1px solid #f0f2f5}
 .hc-pdd-card:first-child>.hc-pdd-heading{height:53px}
+html[data-hc-dashboard] .hc-pdd-card:not(:first-child),html[data-hc-dashboard] #hc-logout{display:none!important}
 .hc-pdd-heading h2{margin:0;font-size:16px;font-weight:650;white-space:nowrap}
 .hc-pdd-heading button,.hc-pdd-heading a{border:0;background:none;color:var(--hc-action-ink);padding:5px 0;font:inherit;font-size:12px;text-decoration:none}
 .hc-pdd-heading button:disabled{color:#8a929f}

@@ -63,6 +63,10 @@ final class CainiaoPage extends FrameLayout {
         Runnable listener = onSettled;
         if (listener != null) listener.run();
     }
+
+    void scrollDashboardTop() {
+        if (web != null) web.evaluateJavascript("window.scrollTo(0,0);", null);
+    }
     private long generation, deadline, phoneSince;
     private String phase = "loading";
     private float geometryWidth, geometryTop, geometryBody, geometryHeading;
@@ -461,6 +465,7 @@ final class CainiaoPage extends FrameLayout {
             .replace("@@REFRESH_CONTROLLER@@", WebAssets.readText(assets, "refresh-controller.js"))
             .replace("@@OFFICIAL_IDENTITY@@", WebAssets.readText(assets, "official-identity.js"))
             .replace("@@PICKUP_MOTION@@", WebAssets.readText(assets, "pickup-motion.js"))
+            .replace("@@DASHBOARD_PARCELS@@", WebAssets.readText(assets, "dashboard-parcels.js"))
             .replace("@@IDENTITY_URL@@", android.text.TextUtils.htmlEncode(UrlPolicy.TAOBAO_ENTRY))
             .replace("@@ADD_PACKAGE_URL@@", android.text.TextUtils.htmlEncode(UrlPolicy.TAOBAO_ADD_PACKAGE_ENTRY))
             .replace("@@PARCELS_URL@@", android.text.TextUtils.htmlEncode(UrlPolicy.TAOBAO_PARCELS_ENTRY));

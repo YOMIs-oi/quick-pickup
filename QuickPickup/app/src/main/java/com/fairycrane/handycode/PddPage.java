@@ -67,6 +67,7 @@ final class PddPage extends LinearLayout {
     private boolean prewarming;
     private Runnable onSettled;
     private boolean dark;
+    private boolean dashboardMode = true;
 
     void setOnSettled(Runnable listener) {
         onSettled = listener;
@@ -123,8 +124,9 @@ final class PddPage extends LinearLayout {
             phoneThemeScript = WebAssets.readText(assets, "phone-theme.js");
             compatibilityScript = WebAssets.readText(assets, "pdd-same-origin.js") + "\n"
                 + WebAssets.readText(assets, "pdd-section-refresh.js") + "\n"
-                + WebAssets.readText(assets, "pickup-motion.js") + "\n"
-                + WebAssets.readText(assets, "pdd-layout.js");
++ WebAssets.readText(assets, "pickup-motion.js") + "\n"
++ WebAssets.readText(assets, "pdd-layout.js") + "\n"
++ WebAssets.readText(assets, "dashboard-parcels.js");
             loginClientScript = WebAssets.readText(assets, "login-agreements.js") + "\n"
                 + WebAssets.readText(assets, "pdd-login-client.js") + "\n"
                 + WebAssets.readText(assets, "pdd-login-notice.js") + "\n"
@@ -182,10 +184,40 @@ final class PddPage extends LinearLayout {
             + "}"
             + "if(typeof window.HandyCodeSetDark==='function')window.HandyCodeSetDark(d);"
             + "})(" + dark + ");";
+        script += "\n;(function(){var d=document.documentElement;if(!d)return;"
+            + (dashboardMode ? "d.setAttribute('data-hc-dashboard','');" : "d.removeAttribute('data-hc-dashboard');")
+            + "})();";
         if (phoneThemeScript != null) {
             script += phoneThemeScript + "\nHandyCodePhoneTheme.setDark(" + dark + ");";
         }
         view.evaluateJavascript(script, null);
+    }
+
+    void setDashboardMode(boolean value) {
+        if (dashboardMode == value) return;
+        dashboardMode = value;
+        if (web != null && !destroyed) syncDark(web);
+    }
+
+    void readDashboardParcels(android.webkit.ValueCallback<String> callback) {
+        if (web == null || destroyed) {
+            callback.onReceiveValue("null");
+            return;
+        }
+        web.evaluateJavascript("(function(){try{return window.HandyCodeDashboardParcels"
+            + "?window.HandyCodeDashboardParcels():null}catch(e){return null}})()", callback);
+    }
+
+    void refreshDashboardParcels() {
+        if (destroyed) return;
+        showPage();
+        if (web == null) return;
+        web.evaluateJavascript("(function(){var b=document.querySelector('[data-hc-pdd-refresh=\"parcels\"]');"
+            + "if(b){b.click();return true}return false})()", null);
+    }
+
+    void scrollDashboardTop() {
+        if (web != null && !destroyed) web.evaluateJavascript("window.scrollTo(0,0);", null);
     }
 
     private int dp(int value) { return (int)(value * getResources().getDisplayMetrics().density + 0.5f); }

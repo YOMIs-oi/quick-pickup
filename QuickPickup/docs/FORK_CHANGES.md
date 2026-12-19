@@ -62,6 +62,20 @@
 - 菜鸟仍与淘宝共用登录态，所以退出入口仍在淘宝页且会同时退出两者；不在菜鸟页表面增加一个实际退出淘宝的按钮。
 - 版本升至 `0.9.3-quick4`（46）。
 
+## 1.4 统一仪表盘与四平台合并待取（0.10.0-quick5）
+
+- 首页重排（`MainActivity.buildUi()`）：移除旧底部玻璃导航的默认占用；`viewport` 放进固定高度的 `identityFrame`（292dp→最终 280dp）并裁剪，只在顶部露出当前平台身份码卡。身份码卡左上叠加 `identityBadge`（平台图标 + “菜鸟/淘宝/拼多多/京东身份码”）。四个平台按钮移到 `identityFrame` 下方的 `dashboardSwitchRow`，选中态跟随主题，不再使用底部导航；`selectPage / completeSelection` 原有翻页动画只在裁剪后的身份码区域内播放，动画时徽标淡出、完成后更新并淡入。右上角保留“我的码”和外观开关，“完整页面”按钮切换原整页模式（重新显示底部导航和完整官方页面，用于登录、添加、退号、退出）。
+- 合并列表（新增 `PickupEntry.java`、`assets/dashboard-parcels.js` 及 `tests/dashboard-parcels.test.mjs`）：身份码框下方是 `dashboardPanel`，标题“待取包裹 / 四平台合并 · 同一包裹只显示一次”，内容为独立 `ScrollView` + 原生 `parcelCard`。页面根布局仍是 `LinearLayout`，不滚动；列表超过高度时只滚动 `parcelScroll`。卡片包含驿站名、24sp 取件码、详情与右上角来源徽标。
+- 数据读取全部只读来自官方已渲染内容：
+  - `MainActivity.pollParcels()` 每 1.5 秒从已加载的淘宝 / 菜鸟合并页调用 `window.HandyCodeDashboardParcels()`，从拼多多页面调用同名函数，从 `JdPage.dashboardParcels()` 读取京东订单快照；
+  - `dashboard-parcels.js` 对淘宝 / 菜鸟读取投影中由 `clone()` 标注的 `[data-hc-code]`（字体较大 / 加粗的取件码文本），对拼多多读取源 DOM 的 `.package-code-value` 等稳定字段；
+  - `PickupEntry.merge()` 以规范化后的 key 去重并合并来源标签；有运单号时使用 `waybill:<运单号>` 作为跨平台 key，没有时退回平台 + 取件码 + 驿站；
+  - 淘宝 / 菜鸟同一份官方数据标记为“菜鸟 · 淘宝”；与拼多多重复时徽标合并为“菜鸟 · 淘宝 · 拼多多”；不会为同一运单重复出卡。
+- 完整页面的数据展示靠 dashboard 样式控制：`taobao.html` 新增 `html[data-hc-dashboard]` 隐藏第二张“待取包裹”卡与退出按钮；`pdd-layout.js` 新增同属性隐藏第二张 PDD 卡；`JdPage.dashboardMode` 隐藏原生京东包裹区。切到“完整页面”时去掉这些限制；回聚合时还原并滚回顶部。`PddPage` 新增 `readDashboardParcels / setDashboardMode / refreshDashboardParcels / scrollDashboardTop`，`JdPage` 新增 `dashboardParcels / setDashboardMode / refreshFromDashboard / scrollDashboardTop`，`CainiaoPage` 新增 `scrollDashboardTop`。
+- 列表右上角“刷新”会触发淘宝 `HandyCodeRefreshParcels`、拼多多“待取包裹刷新”控件和京东 `reload()`；`onResume/onPause/onDestroy` 管理轮询生命周期，退出站点数据时清空快照。
+- 已知边界（已写入 README）：这是基于 DOM 的适配，没有真实账号验证；若官方 DOM/CSS 字段改变，列表可能暂时识别不到包裹。京东官方物流官网查询仍不并入商城订单待取列表。完整页面、身份码框、我的码、主题和自定义身份码功能保留。
+- 版本升至 `0.10.0-quick5`（47）。
+
 ## 2. 主界面与快捷入口
 
 修改 `MainActivity.java`：
@@ -73,7 +87,7 @@
 
 修改 `AndroidManifest.xml` / `strings.xml` / `xml/shortcuts.xml` / `drawable/ic_my_codes.xml` / `styles.xml`：
 
-- `applicationId` 仍为 `com.fairycrane.handycode`，当前版本为 `0.9.3-quick4`（46），应用名改为“取件快码”；
+- `applicationId` 仍为 `com.fairycrane.handycode`，当前版本为 `0.10.0-quick5`（47），应用名改为“取件快码”；
 - 注册两个 `exported=false` 的内部 Activity；
 - 静态快捷方式从 2 个补全为 5 个：菜鸟、淘宝、拼多多、京东、我的身份码；前四个仍复用 `MainActivity` 的 `provider` extra，我的身份码使用 `open_my_codes=1` 字符串 extra（避免 AAPT 对 shortcut `<extra android:valueType>` 的枚举校验问题）。
 

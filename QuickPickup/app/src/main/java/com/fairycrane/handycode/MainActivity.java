@@ -33,6 +33,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import org.json.JSONArray;
 
 public final class MainActivity extends Activity {
     private static final String PDD_PACKAGE = "com.xunmeng.pinduoduo";
@@ -45,6 +46,7 @@ public final class MainActivity extends Activity {
     private static final String KEY_APP_VERSION_CODE = "app_version_code", KEY_APP_UPDATE_TIME = "app_update_time";
     private static final long LOGIN_THEME_GRACE_MS = 3500L;
     private static final String EXTRA_OPEN_MY_CODES = "open_my_codes";
+    private static final int DASHBOARD_IDENTITY_DP = 280;
 
     private final android.os.Handler scanHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private boolean scanBright;
@@ -133,6 +135,22 @@ public final class MainActivity extends Activity {
     private GlassThemeSwitch themeButton;
     private Button myCodesButton;
     private TextView inlineBackButton;
+    private FrameLayout identityFrame;
+    private LinearLayout identityBadge;
+    private ImageView identityBadgeIcon;
+    private TextView identityBadgeLabel, brandTitle, fullPageToggle, dashboardTitle, dashboardSummary, dashboardRefresh;
+    private LinearLayout dashboardSwitchRow, dashboardPanel, parcelList;
+    private ScrollView parcelScroll;
+    private final LinearLayout[] platformTabItems = new LinearLayout[PAGE_COUNT];
+    private final ImageView[] platformTabIcons = new ImageView[PAGE_COUNT];
+    private final TextView[] platformTabLabels = new TextView[PAGE_COUNT];
+    private final int[] platformIcons = {R.drawable.ic_cainiao_official, R.drawable.ic_taobao, R.drawable.ic_pinduoduo, R.drawable.ic_jd};
+    private final java.util.Map<String, java.util.List<PickupEntry>> parcelSnapshots = new java.util.LinkedHashMap<>();
+    private final Handler parcelHandler = new Handler(Looper.getMainLooper());
+    private final Runnable parcelPoll = this::pollParcels;
+    private boolean parcelPolling, fullPageMode;
+    private String parcelListSignature = "";
+    private int parcelRefreshGeneration;
     private final boolean[] signedIn = new boolean[PAGE_COUNT];
     private SwitchMotion switchMotion;
     private android.animation.ValueAnimator switchAnimation;
@@ -191,6 +209,9 @@ public final class MainActivity extends Activity {
             }
             prewarmArmed = false;
             prewarmHandler.removeCallbacks(prewarmNextRunnable);
+            parcelSnapshots.clear();
+            parcelListSignature = "";
+            renderParcelList();
             stopShimmer();
             preparePreview();
             renderSwitchPosition();
@@ -267,6 +288,12 @@ public final class MainActivity extends Activity {
         if (headerDivider != null) {
             headerDivider.setBackgroundColor(blendThemeColor(AppTheme.divider(true), AppTheme.divider(false), light));
         }
+        if (brandTitle != null) brandTitle.setTextColor(AppTheme.ink(!darkInk));
+        if (fullPageToggle != null) {
+            fullPageToggle.setTextColor(blendThemeColor(AppTheme.accentText(true), AppTheme.accentText(false), light));
+            fullPageToggle.setBackground(background(
+                blendThemeColor(AppTheme.elevated(true), AppTheme.elevated(false), light), 19));
+        }
         Window window = getWindow();
         window.setStatusBarColor(surface);
         window.setNavigationBarColor(bg);
@@ -297,8 +324,24 @@ public final class MainActivity extends Activity {
         int muted = AppTheme.muted(dark);
 
         if (viewport != null) viewport.setBackgroundColor(bg);
+        if (identityFrame != null) identityFrame.setBackgroundColor(bg);
         if (browserFrame != null) browserFrame.setBackgroundColor(bg);
         if (pinduoduoFrame != null) pinduoduoFrame.setBackgroundColor(bg);
+        if (brandTitle != null) brandTitle.setTextColor(ink);
+        if (fullPageToggle != null) {
+            fullPageToggle.setTextColor(AppTheme.accentText(dark));
+            fullPageToggle.setBackground(background(AppTheme.elevated(dark), 19));
+        }
+        if (dashboardPanel != null) dashboardPanel.setBackgroundColor(bg);
+        if (dashboardSwitchRow != null) dashboardSwitchRow.setBackgroundColor(bg);
+        if (dashboardTitle != null) dashboardTitle.setTextColor(ink);
+        if (dashboardSummary != null) dashboardSummary.setTextColor(muted);
+        if (dashboardRefresh != null) {
+            dashboardRefresh.setTextColor(AppTheme.accentText(dark));
+            dashboardRefresh.setBackground(background(AppTheme.elevated(dark), 17));
+        }
+        updateDashboardSelection(dark);
+        renderParcelList();
 
         if (transitionPanel != null) transitionPanel.setDark(dark);
 
@@ -566,12 +609,22 @@ public final class MainActivity extends Activity {
         header.setBackgroundColor(AppTheme.surface(dark));
         titleViewport = new FrameLayout(this);
         titleViewport.setClipChildren(true);
-        int[] icons = {R.drawable.ic_cainiao_official, R.drawable.ic_taobao, R.drawable.ic_pinduoduo, R.drawable.ic_jd};
         for (int i = 0; i < PAGE_COUNT; i++) {
-            titleRows[i] = platformTitle(i, TAB_NAMES[i], icons[i]);
+            titleRows[i] = platformTitle(i, TAB_NAMES[i], platformIcons[i]);
             titleViewport.addView(titleRows[i], new FrameLayout.LayoutParams(-1, -1));
         }
-        header.addView(titleViewport, new LinearLayout.LayoutParams(0, dp(40), 1f));
+        brandTitle = label("取件快码", 18, AppTheme.ink(dark), true);
+        header.addView(brandTitle, new LinearLayout.LayoutParams(0, dp(40), 1f));
+
+        fullPageToggle = label("完整页面", 12, AppTheme.accentText(dark), true);
+        fullPageToggle.setGravity(Gravity.CENTER);
+        fullPageToggle.setPadding(dp(10), 0, dp(10), 0);
+        fullPageToggle.setBackground(background(AppTheme.elevated(dark), 19));
+        fullPageToggle.setContentDescription("打开完整平台页面，可登录、添加包裹、管理手机号或退出");
+        fullPageToggle.setOnClickListener(v -> setFullPageMode(!fullPageMode));
+        LinearLayout.LayoutParams fullLp = new LinearLayout.LayoutParams(-2, dp(34));
+        fullLp.setMarginEnd(dp(8));
+        header.addView(fullPageToggle, fullLp);
 
         myCodesButton = button("我的码", false);
         myCodesButton.setTextSize(14);
@@ -622,11 +675,16 @@ public final class MainActivity extends Activity {
         headerDivider.setBackgroundColor(AppTheme.divider(dark));
         root.addView(headerDivider, size(-1, 1));
 
+        identityFrame = new FrameLayout(this);
+        identityFrame.setClipChildren(true);
+        identityFrame.setBackgroundColor(AppTheme.bg(dark));
         viewport = new SwipeFrameLayout(this);
         viewport.setListener(pageSwipeListener());
         viewport.setCaptureSettlingTouches(true);
         viewport.setBackgroundColor(AppTheme.bg(dark));
-        root.addView(viewport, new LinearLayout.LayoutParams(-1, 0, 1f));
+        identityFrame.addView(viewport, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(identityFrame, new LinearLayout.LayoutParams(-1, dp(DASHBOARD_IDENTITY_DP)));
+        buildIdentityBadge();
 
         browserFrame = new FrameLayout(this);
         browserFrame.setBackgroundColor(AppTheme.bg(dark));
@@ -686,7 +744,12 @@ public final class MainActivity extends Activity {
         bottomBar.addView(tabRow, new FrameLayout.LayoutParams(-1, dp(48)));
         bottomBar.bindTabs(navigation);
 
+        buildDashboardSwitch();
+        buildDashboardPanel();
+        root.addView(dashboardSwitchRow, new LinearLayout.LayoutParams(-1, dp(64)));
+        root.addView(dashboardPanel, new LinearLayout.LayoutParams(-1, 0, 1f));
         root.addView(bottomBar, size(-1, 64));
+        bottomBar.setVisibility(View.GONE);
         themeTransition = new ThemeTransition(getWindow(), root, viewport);
 
         viewport.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> renderSwitchPosition());
@@ -695,8 +758,345 @@ public final class MainActivity extends Activity {
         bottomBar.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
             if (b - t != ob - ot) root.requestApplyInsets();
         });
+        updateDashboardSelection();
+        renderParcelList();
         root.post(root::requestApplyInsets);
     }
+
+    private void buildIdentityBadge() {
+        identityBadge = new LinearLayout(this);
+        identityBadge.setOrientation(LinearLayout.HORIZONTAL);
+        identityBadge.setGravity(Gravity.CENTER_VERTICAL);
+        identityBadge.setPadding(dp(8), dp(3), dp(9), dp(3));
+        identityBadge.setBackground(background(AppTheme.surface(isDark()), 15));
+        identityBadge.setClickable(false);
+        identityBadgeIcon = new ImageView(this);
+        identityBadgeIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        identityBadgeIcon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams iconLp = size(23, 23);
+        iconLp.setMarginEnd(dp(5));
+        identityBadge.addView(identityBadgeIcon, iconLp);
+        identityBadgeLabel = label("", 15, AppTheme.ink(isDark()), true);
+        identityBadgeLabel.setSingleLine(true);
+        identityBadge.addView(identityBadgeLabel);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, dp(34));
+        lp.gravity = Gravity.TOP | Gravity.START;
+        lp.setMargins(dp(23), dp(18), 0, 0);
+        identityFrame.addView(identityBadge, lp);
+    }
+
+    private void buildDashboardSwitch() {
+        dashboardSwitchRow = new LinearLayout(this);
+        dashboardSwitchRow.setOrientation(LinearLayout.HORIZONTAL);
+        dashboardSwitchRow.setGravity(Gravity.CENTER_VERTICAL);
+        dashboardSwitchRow.setPadding(dp(9), 0, dp(9), 0);
+        dashboardSwitchRow.setBackgroundColor(AppTheme.bg(isDark()));
+        for (int i = 0; i < PAGE_COUNT; i++) {
+            final int page = i;
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setGravity(Gravity.CENTER);
+            item.setClickable(true);
+            item.setFocusable(true);
+            item.setPadding(dp(3), dp(4), dp(3), dp(4));
+            item.setContentDescription("切换到" + TAB_NAMES[i] + "身份码");
+            ImageView icon = new ImageView(this);
+            icon.setImageResource(platformIcons[i]);
+            icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(25), dp(25));
+            iconLp.gravity = Gravity.CENTER_HORIZONTAL;
+            item.addView(icon, iconLp);
+            TextView caption = label(TAB_NAMES[i], 12, AppTheme.muted(isDark()), true);
+            caption.setSingleLine(true);
+            caption.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(-2, -2);
+            textLp.topMargin = dp(3);
+            textLp.gravity = Gravity.CENTER_HORIZONTAL;
+            item.addView(caption, textLp);
+            item.setOnClickListener(v -> selectPage(page));
+            LinearLayout.LayoutParams itemLp = new LinearLayout.LayoutParams(0, dp(54), 1f);
+            itemLp.setMargins(dp(3), 0, dp(3), 0);
+            dashboardSwitchRow.addView(item, itemLp);
+            platformTabItems[i] = item;
+            platformTabIcons[i] = icon;
+            platformTabLabels[i] = caption;
+        }
+    }
+
+    private void buildDashboardPanel() {
+        boolean dark = isDark();
+        dashboardPanel = new LinearLayout(this);
+        dashboardPanel.setOrientation(LinearLayout.VERTICAL);
+        dashboardPanel.setBackgroundColor(AppTheme.bg(dark));
+
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(16), dp(2), dp(12), dp(4));
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        dashboardTitle = label("待取包裹", 17, AppTheme.ink(dark), true);
+        dashboardSummary = label("四平台合并 · 同一包裹只显示一次", 11, AppTheme.muted(dark), false);
+        LinearLayout.LayoutParams summaryLp = new LinearLayout.LayoutParams(-2, -2);
+        summaryLp.topMargin = dp(2);
+        titles.addView(dashboardTitle);
+        titles.addView(dashboardSummary, summaryLp);
+        top.addView(titles, new LinearLayout.LayoutParams(0, -2, 1f));
+        dashboardRefresh = label("刷新", 12, AppTheme.accentText(dark), true);
+        dashboardRefresh.setGravity(Gravity.CENTER);
+        dashboardRefresh.setPadding(dp(12), 0, dp(12), 0);
+        dashboardRefresh.setBackground(background(AppTheme.elevated(dark), 17));
+        dashboardRefresh.setContentDescription("刷新全部平台的待取包裹和身份码");
+        dashboardRefresh.setOnClickListener(v -> refreshAllParcels());
+        top.addView(dashboardRefresh, new LinearLayout.LayoutParams(-2, dp(34)));
+        dashboardPanel.addView(top, new LinearLayout.LayoutParams(-1, -2));
+
+        parcelScroll = new ScrollView(this);
+        parcelScroll.setFillViewport(true);
+        parcelScroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+        parcelScroll.setVerticalScrollBarEnabled(true);
+        parcelList = new LinearLayout(this);
+        parcelList.setOrientation(LinearLayout.VERTICAL);
+        parcelList.setPadding(dp(12), dp(4), dp(12), dp(16));
+        parcelScroll.addView(parcelList, new ScrollView.LayoutParams(-1, -2));
+        dashboardPanel.addView(parcelScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+    }
+
+    private void updateDashboardSelection() {
+        updateDashboardSelection(isDark());
+    }
+
+    private void updateDashboardSelection(boolean dark) {
+        if (identityBadge == null || dashboardSwitchRow == null) return;
+        identityBadgeIcon.setImageResource(platformIcons[selected]);
+        identityBadgeLabel.setText(TAB_NAMES[selected] + "身份码");
+        identityBadgeLabel.setTextColor(AppTheme.ink(dark));
+        identityBadge.setBackground(background(AppTheme.surface(dark), 15));
+        for (int i = 0; i < PAGE_COUNT; i++) {
+            if (platformTabItems[i] == null) continue;
+            boolean active = i == selected;
+            platformTabItems[i].setSelected(active);
+            platformTabItems[i].setBackground(background(active ? AppTheme.elevated(dark) : Color.TRANSPARENT, 18));
+            platformTabLabels[i].setTextColor(active ? AppTheme.accentText(dark) : AppTheme.muted(dark));
+            platformTabLabels[i].setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
+            platformTabIcons[i].setAlpha(active ? 1f : .72f);
+        }
+    }
+
+    private void applyDashboardPageMode(boolean compact) {
+        if (pddPage != null) pddPage.setDashboardMode(compact);
+        if (jdPage != null) jdPage.setDashboardMode(compact);
+        if (browser != null && combinedDisplayed) {
+            browser.evaluateJavascript("(function(){if(document.documentElement)"
+                + "document.documentElement.toggleAttribute('data-hc-dashboard'," + compact + ");})()", null);
+        }
+    }
+
+    /** The dashboard shows only the identity box; the original full page stays
+     *  available for login, adding a parcel, phone management and logout. */
+    private void setFullPageMode(boolean full) {
+        if (fullPageMode == full) return;
+        fullPageMode = full;
+        if (dashboardSwitchRow != null) dashboardSwitchRow.setVisibility(full ? View.GONE : View.VISIBLE);
+        if (dashboardPanel != null) dashboardPanel.setVisibility(full ? View.GONE : View.VISIBLE);
+        if (identityBadge != null) identityBadge.setVisibility(full ? View.GONE : View.VISIBLE);
+        if (bottomBar != null) bottomBar.setVisibility(full ? View.VISIBLE : View.GONE);
+        if (fullPageToggle != null) {
+            fullPageToggle.setText(full ? "聚合视图" : "完整页面");
+            fullPageToggle.setContentDescription(full ? "返回身份码与四平台合并待取列表" : "打开完整平台页面，可登录、添加包裹、管理手机号或退出");
+        }
+        if (identityFrame != null) {
+            ViewGroup.LayoutParams raw = identityFrame.getLayoutParams();
+            if (raw instanceof LinearLayout.LayoutParams) {
+                LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) raw;
+                lp.height = full ? 0 : dp(DASHBOARD_IDENTITY_DP);
+                lp.weight = full ? 1f : 0f;
+                identityFrame.setLayoutParams(lp);
+            }
+        }
+        applyDashboardPageMode(!full);
+        if (browser != null && combinedDisplayed) {
+            browser.evaluateJavascript("window.scrollTo(0,0);", null);
+        }
+        if (pddPage != null) pddPage.scrollDashboardTop();
+        if (jdPage != null) jdPage.scrollDashboardTop();
+        if (cainiaoPage != null) cainiaoPage.scrollDashboardTop();
+        if (!full) renderParcelList();
+    }
+
+    private void scrollDashboardTop() {
+        if (browser != null && combinedDisplayed) browser.evaluateJavascript("window.scrollTo(0,0);", null);
+        if (pddPage != null) pddPage.scrollDashboardTop();
+        if (jdPage != null) jdPage.scrollDashboardTop();
+        if (cainiaoPage != null) cainiaoPage.scrollDashboardTop();
+    }
+
+    private void startParcelPolling() {
+        if (parcelPolling) return;
+        parcelPolling = true;
+        parcelHandler.removeCallbacks(parcelPoll);
+        parcelHandler.postDelayed(parcelPoll, 900L);
+    }
+
+    private void stopParcelPolling() {
+        parcelPolling = false;
+        parcelHandler.removeCallbacks(parcelPoll);
+    }
+
+    private void pollParcels() {
+        parcelHandler.removeCallbacks(parcelPoll);
+        if (!parcelPolling || !activityResumed || isFinishing() || isDestroyed()) return;
+        if (browser != null && combinedDisplayed) {
+            browser.evaluateJavascript("(function(){try{return window.HandyCodeDashboardParcels"
+                + "?window.HandyCodeDashboardParcels():null}catch(e){return null}})()",
+                value -> submitParcelValue("菜鸟 · 淘宝", value));
+        }
+        if (pddPage != null) {
+            pddPage.readDashboardParcels(value -> submitParcelValue("拼多多", value));
+        }
+        if (jdPage != null) {
+            JSONArray rows = jdPage.dashboardParcels();
+            if (rows != null) submitParcelArray("京东", rows);
+        }
+        parcelHandler.postDelayed(parcelPoll, 1500L);
+    }
+
+    private void submitParcelValue(String source, String value) {
+        if (value == null) return;
+        String text = value.trim();
+        if (text.isEmpty() || "null".equals(text) || "undefined".equals(text)) return;
+        try {
+            submitParcelArray(source, new JSONArray(text));
+        } catch (org.json.JSONException ignored) {}
+    }
+
+    private void submitParcelArray(String source, JSONArray rows) {
+        java.util.List<PickupEntry> entries = PickupEntry.fromJson(source, rows);
+        parcelSnapshots.put(source, entries);
+        renderParcelList();
+    }
+
+    private void refreshAllParcels() {
+        if (browser != null) browser.onResume();
+        if (browser != null && combinedDisplayed) {
+            browser.evaluateJavascript("(function(){if(window.HandyCodeRefreshParcels)"
+                + "{window.HandyCodeRefreshParcels();return true}if(window.HandyCodeRefresh)"
+                + "{window.HandyCodeRefresh();return true}return false})()", null);
+        }
+        if (pddPage != null) pddPage.refreshDashboardParcels();
+        if (jdPage != null) jdPage.refreshFromDashboard();
+        parcelHandler.removeCallbacks(parcelPoll);
+        if (parcelPolling) parcelHandler.postDelayed(parcelPoll, 650L);
+    }
+
+    private java.util.List<PickupEntry> mergedParcels() {
+        java.util.List<java.util.List<PickupEntry>> groups = new java.util.ArrayList<>();
+        groups.add(parcelSnapshots.get("菜鸟 · 淘宝"));
+        groups.add(parcelSnapshots.get("拼多多"));
+        groups.add(parcelSnapshots.get("京东"));
+        return PickupEntry.merge(groups);
+    }
+
+    private String parcelSignature(java.util.List<PickupEntry> merged) {
+        StringBuilder signature = new StringBuilder(isDark() ? "dark:" : "light:");
+        signature.append(parcelSnapshots.isEmpty()).append('|');
+        for (PickupEntry entry : merged) {
+            signature.append(entry.key).append('\u0001').append(entry.code).append('\u0001')
+                .append(entry.station).append('\u0001').append(entry.detail).append('\u0001')
+                .append(entry.sourceLabel()).append('\u0002');
+        }
+        return signature.toString();
+    }
+
+    private void renderParcelList() {
+        if (parcelList == null) return;
+        java.util.List<PickupEntry> merged = mergedParcels();
+        String signature = parcelSignature(merged);
+        if (signature.equals(parcelListSignature)) return;
+        parcelListSignature = signature;
+        parcelList.removeAllViews();
+        boolean dark = isDark();
+        if (merged.isEmpty()) {
+            LinearLayout empty = new LinearLayout(this);
+            empty.setOrientation(LinearLayout.VERTICAL);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(18), dp(34), dp(18), dp(24));
+            TextView title = label(parcelSnapshots.isEmpty() ? "正在读取四个平台的待取包裹…" : "暂无待取包裹",
+                15, AppTheme.ink(dark), true);
+            title.setGravity(Gravity.CENTER);
+            empty.addView(title);
+            TextView note = label(parcelSnapshots.isEmpty()
+                    ? "加载需要一点时间，也可以点右上角刷新。"
+                    : "到站包裹会显示在这里；如刚登录或刚添加，可点刷新再等官方页面返回。",
+                12, AppTheme.muted(dark), false);
+            note.setGravity(Gravity.CENTER);
+            note.setLineSpacing(dp(3), 1f);
+            LinearLayout.LayoutParams noteLp = new LinearLayout.LayoutParams(-1, -2);
+            noteLp.topMargin = dp(8);
+            empty.addView(note, noteLp);
+            parcelList.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+        } else {
+            for (int i = 0; i < merged.size(); i++) {
+                LinearLayout card = parcelCard(merged.get(i), dark);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+                lp.bottomMargin = dp(10);
+                parcelList.addView(card, lp);
+            }
+        }
+        TextView footnote = label("同一运单出现在多个平台时只显示一次。淘宝与菜鸟共用同一份官方待取列表；"
+            + "登录、添加包裹、管理手机号或退出请点右上角“完整页面”。", 11, AppTheme.muted(dark), false);
+        footnote.setLineSpacing(dp(2), 1f);
+        footnote.setPadding(dp(4), dp(8), dp(4), dp(8));
+        LinearLayout.LayoutParams footLp = new LinearLayout.LayoutParams(-1, -2);
+        footLp.topMargin = merged.isEmpty() ? 0 : dp(4);
+        parcelList.addView(footnote, footLp);
+    }
+
+    private LinearLayout parcelCard(PickupEntry entry, boolean dark) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(12), dp(13), dp(13));
+        GradientDrawable shape = background(AppTheme.surface(dark), 16);
+        shape.setStroke(dp(1), AppTheme.border(dark));
+        card.setBackground(shape);
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.TOP);
+        TextView station = label(entry.station.isEmpty() ? "待取包裹" : entry.station, 13, AppTheme.ink(dark), true);
+        station.setMaxLines(2);
+        station.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams stationLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        stationLp.rightMargin = dp(8);
+        top.addView(station, stationLp);
+        TextView badge = label(entry.sourceLabel(), 10, AppTheme.accentText(dark), true);
+        badge.setSingleLine(true);
+        badge.setGravity(Gravity.CENTER);
+        badge.setPadding(dp(8), dp(3), dp(8), dp(3));
+        badge.setBackground(background(AppTheme.elevated(dark), 12));
+        badge.setContentDescription("来源平台：" + entry.sourceLabel());
+        top.addView(badge, new LinearLayout.LayoutParams(-2, -2));
+        card.addView(top, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView code = label(entry.code.isEmpty() ? "官方页面暂无取件码" : entry.code, entry.code.isEmpty() ? 15 : 24,
+            AppTheme.ink(dark), true);
+        LinearLayout.LayoutParams codeLp = new LinearLayout.LayoutParams(-1, -2);
+        codeLp.topMargin = dp(8);
+        card.addView(code, codeLp);
+        if (!entry.detail.isEmpty()) {
+            TextView detail = label(entry.detail, 12, AppTheme.muted(dark), false);
+            detail.setMaxLines(5);
+            detail.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            detail.setLineSpacing(dp(2), 1f);
+            LinearLayout.LayoutParams detailLp = new LinearLayout.LayoutParams(-1, -2);
+            detailLp.topMargin = dp(5);
+            card.addView(detail, detailLp);
+        }
+        card.setContentDescription((entry.station.isEmpty() ? "" : entry.station + "，")
+            + (entry.code.isEmpty() ? "暂无取件码" : "取件码 " + entry.code)
+            + "，来源 " + entry.sourceLabel());
+        return card;
+    }
+
     private View platformTitle(int index, String name, int icon) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -993,6 +1393,7 @@ public final class MainActivity extends Activity {
             completeSelection(target);
         } else {
             if (bottomBar != null) bottomBar.setGlassActive(true);
+            if (target != selected && identityBadge != null) identityBadge.setAlpha(0f);
             animateSwitch(target);
         }
     }
@@ -1015,6 +1416,7 @@ public final class MainActivity extends Activity {
                 preparePreview();
                 pageDragging = true;
                 dragStart = switchMotion.position();
+                if (identityBadge != null) identityBadge.setAlpha(0f);
                 if (bottomBar != null) bottomBar.setGlassActive(true);
             }
             @Override public void onDrag(float deltaX) {
@@ -1129,6 +1531,8 @@ public final class MainActivity extends Activity {
             navigation[i].setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
             navigation[i].setSelected(active);
         }
+        updateDashboardSelection();
+        if (identityBadge != null) identityBadge.setAlpha(1f);
         if (bottomBar != null) bottomBar.setGlassActive(false);
         renderSwitchPosition();
         updateInlineBackButton();
@@ -1194,14 +1598,17 @@ public final class MainActivity extends Activity {
             phoneThemeScript = WebAssets.readText(assets, "phone-theme.js");
             combinedGateScript = WebAssets.readText(assets, "login-ready.js").trim();
             String rawHtml = WebAssets.readText(assets, "taobao.html");
-            rawHtml = rawHtml.replace("<html lang=\"zh-CN\">", "<html lang=\"zh-CN\" data-hc-theme=\"" + (isDark() ? "dark" : "light") + "\">");
+            rawHtml = rawHtml.replace("<html lang=\"zh-CN\">", "<html lang=\"zh-CN\" data-hc-theme=\""
+                + (isDark() ? "dark" : "light") + "\"" + (fullPageMode ? "" : " data-hc-dashboard") + ">");
             combinedMarkup = rawHtml
                 .replace("@@REFRESH_CONTROLLER@@", WebAssets.readText(assets, "refresh-controller.js"))
                 .replace("@@OFFICIAL_IDENTITY@@", officialIdentityScript)
                 .replace("@@PICKUP_MOTION@@", WebAssets.readText(assets, "pickup-motion.js"))
+                .replace("@@DASHBOARD_PARCELS@@", WebAssets.readText(assets, "dashboard-parcels.js"))
                 .replace("@@IDENTITY_URL@@", android.text.TextUtils.htmlEncode(UrlPolicy.TAOBAO_ENTRY))
                 .replace("@@ADD_PACKAGE_URL@@", android.text.TextUtils.htmlEncode(UrlPolicy.TAOBAO_ADD_PACKAGE_ENTRY))
                 .replace("@@PARCELS_URL@@", android.text.TextUtils.htmlEncode(UrlPolicy.TAOBAO_PARCELS_ENTRY));
+            combinedMarkup += "\n<script>" + WebAssets.readText(assets, "dashboard-parcels.js") + "</script>";
             combinedDisplayed = false;
             servedDirectCombined = false;
             showTransition();
@@ -1246,6 +1653,8 @@ public final class MainActivity extends Activity {
             + "document.open();document.write(" + org.json.JSONObject.quote(combinedMarkup)
             + ");document.close();"
             + "if(typeof window.HandyCodeSetDark==='function')window.HandyCodeSetDark(" + isDark() + ");"
+            + "if(document.documentElement)document.documentElement.toggleAttribute('data-hc-dashboard',"
+            + (!fullPageMode) + ");"
             + "return true;})()";
         view.evaluateJavascript(script, result -> {
             if (generation != combineGeneration || browser != view || isFinishing() || isDestroyed()) return;
@@ -1849,6 +2258,8 @@ public final class MainActivity extends Activity {
             if (taobaoLoadFailed) resetTaobaoLoad();
             hideError();
             browser.goBack();
+        } else if (fullPageMode) {
+            setFullPageMode(false);
         } else finish();
     }
 
@@ -1859,6 +2270,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onPause() {
         activityResumed = false;
+        stopParcelPolling();
         prewarmHandler.removeCallbacks(prewarmNextRunnable);
         themePreview = false;
         if (themeTransition != null) themeTransition.cancel();
@@ -1881,6 +2293,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         activityResumed = true;
+        startParcelPolling();
         updateTaobaoDeadline();
         scanHandler.removeCallbacks(scanWatch);
         scanHandler.post(scanWatch);
@@ -1901,6 +2314,7 @@ public final class MainActivity extends Activity {
         else prewarmHandler.postDelayed(prewarmNextRunnable, PREWARM_STAGGER_MS);
     }
     @Override protected void onDestroy() {
+        stopParcelPolling();
         prewarmHandler.removeCallbacks(prewarmNextRunnable);
         if (themeTransition != null) themeTransition.cancel();
         if (themeButton != null) themeButton.destroyRenderer();
