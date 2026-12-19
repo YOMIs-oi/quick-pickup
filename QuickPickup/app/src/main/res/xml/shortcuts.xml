@@ -1,0 +1,27 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="cainiao" android:enabled="true" android:icon="@drawable/ic_cainiao_official" android:shortcutShortLabel="@string/shortcut_cainiao">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="com.fairycrane.handycode" android:targetClass="com.fairycrane.handycode.MainActivity">
+            <extra android:name="provider" android:value="cainiao"/>
+        </intent>
+    </shortcut>
+    <shortcut android:shortcutId="taobao" android:enabled="true" android:icon="@drawable/ic_taobao" android:shortcutShortLabel="@string/shortcut_taobao">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="com.fairycrane.handycode" android:targetClass="com.fairycrane.handycode.MainActivity">
+            <extra android:name="provider" android:value="taobao"/>
+        </intent>
+    </shortcut>
+    <shortcut android:shortcutId="pinduoduo" android:enabled="true" android:icon="@drawable/ic_pinduoduo" android:shortcutShortLabel="@string/shortcut_pdd">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="com.fairycrane.handycode" android:targetClass="com.fairycrane.handycode.MainActivity">
+            <extra android:name="provider" android:value="pinduoduo"/>
+        </intent>
+    </shortcut>
+    <shortcut android:shortcutId="jd" android:enabled="true" android:icon="@drawable/ic_jd" android:shortcutShortLabel="@string/shortcut_jd">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="com.fairycrane.handycode" android:targetClass="com.fairycrane.handycode.MainActivity">
+            <extra android:name="provider" android:value="jd"/>
+        </intent>
+    </shortcut>
+    <shortcut android:shortcutId="my_codes" android:enabled="true" android:icon="@drawable/ic_my_codes" android:shortcutShortLabel="@string/shortcut_my_codes">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="com.fairycrane.handycode" android:targetClass="com.fairycrane.handycode.MainActivity">
+            <extra android:name="open_my_codes" android:value="1"/>
+        </intent>
+    </shortcut>
+</shortcuts>

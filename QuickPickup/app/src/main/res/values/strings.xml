@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">取件快码</string>
+    <string name="shortcut_cainiao">菜鸟身份码</string>
+    <string name="shortcut_taobao">淘宝身份码</string>
+    <string name="shortcut_pdd">拼多多身份码</string>
+    <string name="shortcut_jd">京东身份码</string>
+    <string name="shortcut_my_codes">我的身份码</string>
+    <string name="my_codes_title">我的身份码</string>
+</resources>

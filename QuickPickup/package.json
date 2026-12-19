@@ -1,0 +1,15 @@
+{
+  "name": "quick-pickup",
+  "version": "0.9.2-quick3",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "probe:official": "node --use-env-proxy tools/probe-official.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "devDependencies": {
+    "linkedom": "0.18.12"
+  }
+}

@@ -1,0 +1,8 @@
+QuickPickup/node_modules/
+QuickPickup/build/
+QuickPickup/dist/
+QuickPickup/.local/
+QuickPickup/*.apk
+QuickPickup/*.apk.sha256
+.idea/
+*.iml
