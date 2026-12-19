@@ -51,6 +51,17 @@
 - `JdPage` 标题栏增加“添加快递”“手机号查件”，两者打开京东物流官方查件页 `https://www.jdl.com/orderSearch`（通过系统浏览器 Intent）。它们不是京东商城订单接口，也不会把结果并入原生取件码列表；京东商城订单页本身没有添加手机号 / 任意运单的入口。
 - 版本升至 `0.9.2-quick3`（45）。
 
+## 1.3 菜鸟待取区恢复只读（0.9.3-quick4）
+
+- 产品确认“菜鸟自己的添加包裹 / 添加手机号 / 独立退出登录”在现有官方身份码 H5 中不存在，因此撤销 0.9.2 的跨标签自动触发逻辑：
+  - 删除 `CainiaoPage` 的 `ParcelActionListener`、`ParcelBridge`、`HandyCodeParcelsBridge` JavaScript 接口以及按钮上的内联事件；
+  - 删除 `MainActivity` 的 `pendingTaobaoListAction`、`tryPendingTaobaoListAction`、`openTaobaoParcelUtilityFromCainiao` 和程序化窗口放行标记；`onCreateWindow` 恢复只接受真实用户手势；
+  - `buildParcelsMarkup()` 重新隐藏 `.hc-actions a` 与 `[data-phone-manage]`，只保留刷新；
+  - 在 `#parcels-content` 之前插入 `.hc-parcels-origin-note`：“待取及添加入口由淘宝 / 菜鸟官方流程提供；添加包裹、手机号请到‘淘宝’页操作。”，浅色 / 深色各自配色。
+- 淘宝页原有“添加包裹 / 添加手机号”及官方内嵌流程不变；`MainActivity` 的悬浮“‹ 返回”按钮保留（适用于淘宝的添加与号码管理页面）。
+- 菜鸟仍与淘宝共用登录态，所以退出入口仍在淘宝页且会同时退出两者；不在菜鸟页表面增加一个实际退出淘宝的按钮。
+- 版本升至 `0.9.3-quick4`（46）。
+
 ## 2. 主界面与快捷入口
 
 修改 `MainActivity.java`：
@@ -62,7 +73,7 @@
 
 修改 `AndroidManifest.xml` / `strings.xml` / `xml/shortcuts.xml` / `drawable/ic_my_codes.xml` / `styles.xml`：
 
-- `applicationId` 仍为 `com.fairycrane.handycode`，当前版本为 `0.9.2-quick3`（45），应用名改为“取件快码”；
+- `applicationId` 仍为 `com.fairycrane.handycode`，当前版本为 `0.9.3-quick4`（46），应用名改为“取件快码”；
 - 注册两个 `exported=false` 的内部 Activity；
 - 静态快捷方式从 2 个补全为 5 个：菜鸟、淘宝、拼多多、京东、我的身份码；前四个仍复用 `MainActivity` 的 `provider` extra，我的身份码使用 `open_my_codes=1` 字符串 extra（避免 AAPT 对 shortcut `<extra android:valueType>` 的枚举校验问题）。
 

@@ -54,19 +54,10 @@ final class CainiaoPage extends FrameLayout {
     private WebView web;
     private WebView parcelsWeb;
     private String parcelsMarkup;
-    private ParcelActionListener parcelActionListener;
     private boolean dark, active, prewarming, checking, installed, committed;
     private Runnable onSettled;
 
     void setOnSettled(Runnable listener) { onSettled = listener; }
-
-    interface ParcelActionListener {
-        void onParcelAction(String action);
-    }
-
-    void setOnParcelActionListener(ParcelActionListener listener) {
-        parcelActionListener = listener;
-    }
 
     private void notifySettled() {
         Runnable listener = onSettled;
@@ -414,23 +405,10 @@ final class CainiaoPage extends FrameLayout {
         view.setWebChromeClient(new WebChromeClient() {
             @Override public void onPermissionRequest(PermissionRequest request) { request.deny(); }
         });
-        view.addJavascriptInterface(new ParcelBridge(), "HandyCodeParcelsBridge");
         LayoutParams layout = new LayoutParams(-1, -1);
         layout.topMargin = parcelsTopMargin();
         addView(view, 1, layout);
         view.loadUrl(UrlPolicy.TAOBAO_ENTRY);
-    }
-
-    private final class ParcelBridge {
-        @android.webkit.JavascriptInterface
-        public void openUtility(String action) {
-            final String normalized = "package".equals(action) ? "package"
-                : "phone".equals(action) ? "phone" : null;
-            if (normalized == null) return;
-            post(() -> {
-                if (parcelActionListener != null) parcelActionListener.onParcelAction(normalized);
-            });
-        }
     }
 
     private boolean parcelsNavigationBlocked(String url) {
@@ -455,7 +433,6 @@ final class CainiaoPage extends FrameLayout {
         if (old == null) return;
         old.onPause();
         old.stopLoading();
-        old.removeJavascriptInterface("HandyCodeParcelsBridge");
         old.setWebViewClient(new WebViewClient());
         old.setWebChromeClient(null);
         removeView(old);
@@ -470,12 +447,14 @@ final class CainiaoPage extends FrameLayout {
         String extraStyle = "<style>"
             + "html[data-hc-parcels-only] body>.hc-card:first-of-type,"
             + "html[data-hc-parcels-only] #hc-logout,"
-            + "html[data-hc-parcels-only] #hc-logout[hidden]{display:none!important}"
-            + "html[data-hc-parcels-only] .hc-actions :is(a,button)[hidden]{display:none!important}"
+            + "html[data-hc-parcels-only] .hc-actions a,"
+            + "html[data-hc-parcels-only] .hc-actions [data-phone-manage]{display:none!important}"
             + "html[data-hc-parcels-only],html[data-hc-parcels-only] body{background:#f7f8fb!important}"
             + "html[data-hc-parcels-only] body{padding-top:2px!important}"
+            + ".hc-parcels-origin-note{padding:8px 14px 0;color:#697386;font-size:11px;line-height:1.55}"
             + "html[data-hc-parcels-only][data-hc-theme=\"dark\"],"
             + "html[data-hc-parcels-only][data-hc-theme=\"dark\"] body{background:#0f1218!important}"
+            + "html[data-hc-parcels-only][data-hc-theme=\"dark\"] .hc-parcels-origin-note{color:#949eb0}"
             + "</style>";
         markup = markup.replace("</head>", extraStyle + "</head>");
         markup = markup
@@ -485,16 +464,10 @@ final class CainiaoPage extends FrameLayout {
             .replace("@@IDENTITY_URL@@", android.text.TextUtils.htmlEncode(UrlPolicy.TAOBAO_ENTRY))
             .replace("@@ADD_PACKAGE_URL@@", android.text.TextUtils.htmlEncode(UrlPolicy.TAOBAO_ADD_PACKAGE_ENTRY))
             .replace("@@PARCELS_URL@@", android.text.TextUtils.htmlEncode(UrlPolicy.TAOBAO_PARCELS_ENTRY));
-        // Bind directly in the generated markup. This avoids depending on an
-        // onPageFinished timing window: the inline handler runs before the
-        // original button listener and delegates to the same official flow.
-        String packageClick = "onclick=\"event.preventDefault();event.stopImmediatePropagation();"
-            + "HandyCodeParcelsBridge.openUtility('package');return false;\"";
-        markup = markup.replace("data-add-package href=", "data-add-package " + packageClick + " href=");
-        String phoneClick = "onclick=\"event.preventDefault();event.stopImmediatePropagation();"
-            + "HandyCodeParcelsBridge.openUtility('phone');return false;\"";
-        markup = markup.replace("<button data-phone-manage type=\"button\" hidden>",
-            "<button data-phone-manage type=\"button\" hidden " + phoneClick + ">");
+        markup = markup.replace("<div class=\"hc-content\" id=\"parcels-content\">",
+            "<div class=\"hc-parcels-origin-note\">待取及添加入口由淘宝 / 菜鸟官方流程提供；"
+                + "添加包裹、手机号请到“淘宝”页操作。</div>"
+                + "<div class=\"hc-content\" id=\"parcels-content\">");
         return markup;
     }
 

@@ -150,10 +150,6 @@ public final class MainActivity extends Activity {
     private boolean popupInlineWorkflow;
     private long lastBlockedNotice = 0;
     private volatile boolean taobaoForceRawEntry, servedDirectCombined;
-    private String pendingTaobaoListAction;
-    private boolean allowProgrammaticTaobaoWindow;
-    private long pendingTaobaoListDeadline;
-    private final Runnable taobaoListActionRetry = this::tryPendingTaobaoListAction;
     private static final long PREWARM_FALLBACK_DELAY_MS = 2000L, PREWARM_STAGGER_MS = 450L;
     private final Handler prewarmHandler = new Handler(Looper.getMainLooper());
     private boolean prewarmArmed;
@@ -661,7 +657,6 @@ public final class MainActivity extends Activity {
         viewport.addView(jdPage, new FrameLayout.LayoutParams(-1, -1));
         cainiaoPage = new CainiaoPage(this, () -> selectPage(TAB_TAOBAO), () -> setSignedIn(TAB_TAOBAO, false));
         cainiaoPage.setOnSettled(() -> onTabSettled(TAB_CAINIAO));
-        cainiaoPage.setOnParcelActionListener(this::openTaobaoParcelUtilityFromCainiao);
         cainiaoPage.setLoginRequired(getSharedPreferences(PREF_UI, MODE_PRIVATE).getBoolean(KEY_TAOBAO_LOGIN_REQUIRED, false));
         viewport.addView(cainiaoPage, new FrameLayout.LayoutParams(-1, -1));
         platformPages = new View[] {cainiaoPage, browserFrame, pinduoduoFrame, jdPage};
@@ -1460,7 +1455,7 @@ public final class MainActivity extends Activity {
                 return true;
             }
             @Override public boolean onCreateWindow(WebView view, boolean dialog, boolean userGesture, Message message) {
-                if (!userGesture && !allowProgrammaticTaobaoWindow) return false;
+                if (!userGesture) return false;
                 if (popup) {
                     if (view != popupView || !popupInlineWorkflow || phoneAddView != null
                             || !UrlPolicy.isTaobaoPhonePage(view.getUrl())) return false;
@@ -1734,58 +1729,6 @@ public final class MainActivity extends Activity {
         prewarmHandler.postDelayed(prewarmNextRunnable, PREWARM_FALLBACK_DELAY_MS);
     }
 
-    private void openTaobaoParcelUtilityFromCainiao(String action) {
-        if (SiteDataClearer.isBusy() || isFinishing() || isDestroyed()) return;
-        if (!"package".equals(action) && !"phone".equals(action)) return;
-        pendingTaobaoListAction = action;
-        pendingTaobaoListDeadline = SystemClock.elapsedRealtime() + 5000L;
-        allowProgrammaticTaobaoWindow = false;
-        selectPage(TAB_TAOBAO);
-        taobaoHandler.removeCallbacks(taobaoListActionRetry);
-        taobaoHandler.postDelayed(taobaoListActionRetry, 120L);
-    }
-
-    private void tryPendingTaobaoListAction() {
-        final String action = pendingTaobaoListAction;
-        if (action == null) return;
-        if (!activityResumed || selected != TAB_TAOBAO || SiteDataClearer.isBusy()
-                || isFinishing() || isDestroyed()) {
-            pendingTaobaoListAction = null;
-            allowProgrammaticTaobaoWindow = false;
-            return;
-        }
-        if (browser == null || !combinedDisplayed || switchAnimation != null || pageDragging || popupView != null) {
-            if (SystemClock.elapsedRealtime() < pendingTaobaoListDeadline) {
-                taobaoHandler.postDelayed(taobaoListActionRetry, 180L);
-            } else {
-                pendingTaobaoListAction = null;
-                allowProgrammaticTaobaoWindow = false;
-                android.widget.Toast.makeText(this, "淘宝 / 菜鸟页面还没准备好，请稍后重试",
-                    android.widget.Toast.LENGTH_LONG).show();
-            }
-            return;
-        }
-        final String selector = "package".equals(action) ? "[data-add-package]" : "[data-phone-manage]";
-        allowProgrammaticTaobaoWindow = true;
-        browser.evaluateJavascript("(function(){var el=document.querySelector("
-            + org.json.JSONObject.quote(selector) + ");if(!el||el.hidden)return false;el.click();return true;})()",
-            result -> {
-                if (!"\"true\"".equals(result)) {
-                    allowProgrammaticTaobaoWindow = false;
-                    if (SystemClock.elapsedRealtime() < pendingTaobaoListDeadline) {
-                        taobaoHandler.postDelayed(taobaoListActionRetry, 220L);
-                    } else {
-                        pendingTaobaoListAction = null;
-                        android.widget.Toast.makeText(this, "没有找到官方入口，请刷新淘宝 / 菜鸟页面后再试",
-                            android.widget.Toast.LENGTH_LONG).show();
-                    }
-                    return;
-                }
-                pendingTaobaoListAction = null;
-                taobaoHandler.postDelayed(() -> { allowProgrammaticTaobaoWindow = false; }, 1200L);
-            });
-    }
-
     private void onTabSettled(int tab) {
         if (!activityResumed || SiteDataClearer.isBusy() || isFinishing() || isDestroyed()) return;
         if (tab == selected) {
@@ -1969,9 +1912,6 @@ public final class MainActivity extends Activity {
         stopShimmer();
         stopTaobaoDeadline();
         taobaoHandler.removeCallbacks(taobaoLoginFallback);
-        taobaoHandler.removeCallbacks(taobaoListActionRetry);
-        pendingTaobaoListAction = null;
-        allowProgrammaticTaobaoWindow = false;
         combineGeneration++;
         popupGeneration++;
         pddPage.destroyPage();
