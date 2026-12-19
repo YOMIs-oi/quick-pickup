@@ -24,10 +24,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Q:\QuickPickup\build-android
   - 新增 `tests/dashboard-parcels.test.mjs`：淘宝投影取件码 / 菜鸟共用列表和拼多多的源 DOM 提取、相同运单得到相同去重 key、`data-hc-parcels-only` 不作为第二个来源；
   - 上游全部 22 个 `tests/*.test.mjs` 文件：菜鸟 / 淘宝 / 拼多多 / 京东页面投影、登录协议、订单 / 身份码提取、扫码可见性、主题、加载与刷新恢复等。
 - 另有若干不以 `PASS` 开头但也通过的检查计数（如 `Site clearing queue/policy: 17 checks passed` 等）。
-- `aapt2 dump badging`：`package: name='com.fairycrane.handycode' versionCode='47' versionName='0.10.0-quick5'`；`sdkVersion:'26'`；`targetSdkVersion:'35'`；`application-label:'取件快码'`。
+- `aapt2 dump badging`：`package: name='com.fairycrane.handycode' versionCode='48' versionName='0.10.1-quick6'`；`sdkVersion:'26'`；`targetSdkVersion:'35'`；`application-label:'取件快码'`。
 - `aapt2 dump permissions`：仅 `android.permission.INTERNET`。
 - `apksigner verify --verbose`：v2 = true，v3 = true；`Release` 构建的 `android:debuggable` 检查通过。
-- 最终 APK：`dist/PickupCode-0.10.0-quick5-release.apk`，641952 字节，SHA-256 `1c84073ead5130b78d60f1ad6b76542ec29e01c3b329c2e2f85c03b5a1b8dd4e`。
+- 最终 APK：`dist/PickupCode-0.10.1-quick6-release.apk`，641952 字节，SHA-256 `57806214a7d08c7a63844ba8807b01742fd840cb603f1722e10e80280266dfa1`。
 - 签名证书 SHA-256（本地生成，非商店发布密钥）：`8ca251576eca8c32b7c794155b31531e2998d9f88d4eda363362d4697ce5903e`。
 - 源码构建自检：0.9.x 曾在解压到空目录的源码副本中执行 `npm ci --ignore-scripts`，并使用本机同一把 `.local/debug.keystore` 完成 Release 构建。0.10.0 的源码包由本轮已完整构建、回归的同一份工作区源码重新打包，并核对了压缩包与构建源文件一致。公开仓库和公开源码包不包含 `.local` 签名密钥；重新构建前请按 README 自行生成或提供本机签名密钥。重建 APK 会因 ZIP 时间戳不同而哈希变化；安装请以“发布”文件夹的 APK 和对应 `.sha256` 为准。
 
@@ -82,6 +82,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File Q:\QuickPickup\build-android
 - 在测试副本中注入 1 条淘宝 / 菜鸟 + 9 条拼多多合成项后：顶部可见 3 张卡和第 4 张的一部分；在列表区域上滑后可见第 5–8 张，身份码框、四平台切换条和列表标题位置不变，确认只有列表内部滚动、页面本身不动。期间无 `FATAL EXCEPTION`。
 - 点四个平台选项中的“菜鸟”：身份码框内徽标与边框内内容换成菜鸟，所选高亮移到菜鸟，待取列表和来源徽标保持不变（在合成数据阶段验证）。这验证了“只有身份码框切换、列表不动”。从仪表盘点“完整页面”：恢复原来的全屏官方页面与底部导航，可看到官方登录页；点“聚合视图”回到仪表盘；系统返回键在完整页面且页面无内部返回时也会先回仪表盘。`我的码`、外观开关和原有页面结构仍可用。
 - 明确未覆盖：没有真实电商账号，没有验证真实登录后的淘宝 / 拼多多 DOM 一定符合本轮合成测试使用的选择器；如果真实页面字段结构不同，提取器可能需要按实际 DOM 调整。合并列表不是私有 API，只读取官方已渲染内容；京东原生取件码提取由 `JdPage.dashboardParcels()` 进入同一原生列表，但其真实有待取订单的展示尚未实测。测试副本与注入数据未进入最终 APK、源码包或文档截图以外的产物。
+
+## 2.5 仪表盘修整与放大铺满（0.10.1-quick6）
+
+- 用户反馈后的修正复测（API 35 模拟器，1080×2400 / 420dpi）：最终 Release 覆盖安装后选择“京东”，身份码框顶部只显示“JD 京东身份码”，下方没有残留的原“身份码”标题；原来从框下面露出来的 JD 待取卡片也不再出现。四平台标题隐藏规则分别在淘宝 / 菜鸟合并页、拼多多页、菜鸟布局页与 JD 原生标题上实现；`MainActivity.buildUi()` 启动时即调用 `applyDashboardPageMode(!fullPageMode)`，`jdPage.setDashboardMode(true)` 首屏生效。
+- 点击放大的验证（调试测试副本，不进入交付物）：在拼多多 WebView 中注入一个用于测试的身份码 `<img aria-expanded>` 和同版本 `pickup-motion.js`，用 `HandyPickupMotion.bindZoom` / `replace` / `setExpanded(true)` 模拟真实点击放大。原生 250ms 状态轮询检测到 `aria-expanded=true` 后，将身份码区域从 280dp 收起裁剪改为占满页面，实测 `window.innerHeight` 从 `280` 变为 `781`，平台切换条与待取列表隐藏；调用 `setExpanded(false)` 后原生恢复 280dp 仪表盘和切换条 / 列表。验证仅证明原生放大容器和恢复逻辑及同一份 `pickup-motion.js` 在测试 DOM 上可工作；**真实淘宝 / 菜鸟 / 拼多多 / 京东账号登录后的身份码点击未实测**。JD 额外调用 `refreshZoomBounds()` 把放大可用高度交给 `HandyJdIdentity.setAvailable`，此分支与真实 JD 身份码的联调仍待真实账号验收。
+- 本轮 `build-android.ps1 -Configuration Release` 退出码 `0`，26 行 PASS 回归全部通过；`aapt2 badging` 版本 `48 / 0.10.1-quick6`，权限仍只有 `INTERNET`。
 
 ## 3. 静态检查 / 未覆盖范围
 

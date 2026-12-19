@@ -220,6 +220,20 @@ final class PddPage extends LinearLayout {
         if (web != null && !destroyed) web.evaluateJavascript("window.scrollTo(0,0);", null);
     }
 
+    void readIdentityExpanded(android.webkit.ValueCallback<String> callback) {
+        if (web == null || destroyed) {
+            callback.onReceiveValue("false");
+            return;
+        }
+        web.evaluateJavascript("(function(){return !!document.querySelector('#hc-pdd-identity [aria-expanded=\"true\"]')})()", callback);
+    }
+
+    void collapseIdentityZoom() {
+        if (web == null || destroyed) return;
+        web.evaluateJavascript("(function(){var e=document.querySelector('#hc-pdd-identity [aria-expanded=\"true\"]');"
+            + "if(e){e.click();return true}return false})()", null);
+    }
+
     private int dp(int value) { return (int)(value * getResources().getDisplayMetrics().density + 0.5f); }
 
     private Button action(String title) {

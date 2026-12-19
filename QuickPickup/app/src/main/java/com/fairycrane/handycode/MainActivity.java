@@ -148,7 +148,8 @@ public final class MainActivity extends Activity {
     private final java.util.Map<String, java.util.List<PickupEntry>> parcelSnapshots = new java.util.LinkedHashMap<>();
     private final Handler parcelHandler = new Handler(Looper.getMainLooper());
     private final Runnable parcelPoll = this::pollParcels;
-    private boolean parcelPolling, fullPageMode;
+    private final Runnable zoomPoll = this::pollIdentityZoom;
+    private boolean parcelPolling, fullPageMode, zoomPolling, zoomCheckPending, zoomExpanded;
     private String parcelListSignature = "";
     private int parcelRefreshGeneration;
     private final boolean[] signedIn = new boolean[PAGE_COUNT];
@@ -412,8 +413,8 @@ public final class MainActivity extends Activity {
     private void updateNavigationEnabled() {
         boolean busy = SiteDataClearer.isBusy();
         for (Button tab : navigation) if (tab != null) tab.setEnabled(!busy);
-        if (viewport != null) viewport.setSwipeEnabled(!busy && viewport.getPaddingBottom() == 0);
-        if (bottomBar != null) bottomBar.setSwipeEnabled(!busy && viewport.getPaddingBottom() == 0);
+        if (viewport != null) viewport.setSwipeEnabled(!busy && !zoomExpanded && viewport.getPaddingBottom() == 0);
+        if (bottomBar != null) bottomBar.setSwipeEnabled(!busy && !zoomExpanded && viewport.getPaddingBottom() == 0);
     }
 
     private void setSignedIn(int page, boolean value) {
@@ -758,6 +759,7 @@ public final class MainActivity extends Activity {
         bottomBar.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
             if (b - t != ob - ot) root.requestApplyInsets();
         });
+        applyDashboardPageMode(!fullPageMode);
         updateDashboardSelection();
         renderParcelList();
         root.post(root::requestApplyInsets);
@@ -779,9 +781,9 @@ public final class MainActivity extends Activity {
         identityBadgeLabel = label("", 15, AppTheme.ink(isDark()), true);
         identityBadgeLabel.setSingleLine(true);
         identityBadge.addView(identityBadgeLabel);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, dp(34));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-2, dp(38));
         lp.gravity = Gravity.TOP | Gravity.START;
-        lp.setMargins(dp(23), dp(18), 0, 0);
+        lp.setMargins(dp(23), dp(14), 0, 0);
         identityFrame.addView(identityBadge, lp);
     }
 
@@ -886,6 +888,7 @@ public final class MainActivity extends Activity {
     private void applyDashboardPageMode(boolean compact) {
         if (pddPage != null) pddPage.setDashboardMode(compact);
         if (jdPage != null) jdPage.setDashboardMode(compact);
+        if (cainiaoPage != null) cainiaoPage.setDashboardMode(compact);
         if (browser != null && combinedDisplayed) {
             browser.evaluateJavascript("(function(){if(document.documentElement)"
                 + "document.documentElement.toggleAttribute('data-hc-dashboard'," + compact + ");})()", null);
@@ -895,6 +898,10 @@ public final class MainActivity extends Activity {
     /** The dashboard shows only the identity box; the original full page stays
      *  available for login, adding a parcel, phone management and logout. */
     private void setFullPageMode(boolean full) {
+        if (full && zoomExpanded) {
+            collapseCurrentIdentityZoom();
+            return;
+        }
         if (fullPageMode == full) return;
         fullPageMode = full;
         if (dashboardSwitchRow != null) dashboardSwitchRow.setVisibility(full ? View.GONE : View.VISIBLE);
@@ -941,6 +948,89 @@ public final class MainActivity extends Activity {
     private void stopParcelPolling() {
         parcelPolling = false;
         parcelHandler.removeCallbacks(parcelPoll);
+    }
+
+    private void startZoomPolling() {
+        if (zoomPolling) return;
+        zoomPolling = true;
+        parcelHandler.removeCallbacks(zoomPoll);
+        parcelHandler.post(zoomPoll);
+    }
+
+    private void stopZoomPolling() {
+        zoomPolling = false;
+        zoomCheckPending = false;
+        parcelHandler.removeCallbacks(zoomPoll);
+    }
+
+    private void pollIdentityZoom() {
+        parcelHandler.removeCallbacks(zoomPoll);
+        if (!zoomPolling || !activityResumed || isFinishing() || isDestroyed()) return;
+        boolean canCheck = selectionInitialized && !fullPageMode && switchAnimation == null && !pageDragging
+            && !SiteDataClearer.isBusy();
+        if (canCheck && !zoomCheckPending) {
+            zoomCheckPending = true;
+            final int checkedPage = selected;
+            requestIdentityExpanded(checkedPage, expanded -> {
+                zoomCheckPending = false;
+                if (!zoomPolling || !activityResumed || fullPageMode || checkedPage != selected) return;
+                if (expanded && !zoomExpanded) setIdentityZoomExpanded(true);
+                else if (!expanded && zoomExpanded) setIdentityZoomExpanded(false);
+            });
+        }
+        parcelHandler.postDelayed(zoomPoll, 250L);
+    }
+
+    private void requestIdentityExpanded(int page, java.util.function.Consumer<Boolean> callback) {
+        if (page == TAB_TAOBAO) {
+            if (browser == null || !combinedDisplayed) {
+                callback.accept(false);
+                return;
+            }
+            browser.evaluateJavascript("(function(){return !!document.querySelector('#identity-content [aria-expanded=\"true\"]')})()",
+                value -> callback.accept("true".equals(value)));
+        } else if (page == TAB_PDD && pddPage != null) {
+            pddPage.readIdentityExpanded(value -> callback.accept("true".equals(value)));
+        } else if (page == TAB_CAINIAO && cainiaoPage != null) {
+            cainiaoPage.readIdentityExpanded(value -> callback.accept("true".equals(value)));
+        } else if (page == TAB_JD && jdPage != null) {
+            jdPage.readIdentityExpanded(value -> callback.accept("true".equals(value)));
+        } else callback.accept(false);
+    }
+
+    private void collapseCurrentIdentityZoom() {
+        if (selected == TAB_TAOBAO) {
+            if (browser != null) browser.evaluateJavascript("(function(){var e=document.querySelector('#identity-content [aria-expanded=\"true\"]');"
+                + "if(e){e.click();return true}return false})()", null);
+        } else if (selected == TAB_PDD && pddPage != null) pddPage.collapseIdentityZoom();
+        else if (selected == TAB_CAINIAO && cainiaoPage != null) cainiaoPage.collapseIdentityZoom();
+        else if (selected == TAB_JD && jdPage != null) jdPage.collapseIdentityZoom();
+    }
+
+    /** Clicking the identity barcode temporarily frees it from the compact
+     *  dashboard clipping so the existing official zoom can fill the page. */
+    private void setIdentityZoomExpanded(boolean expanded) {
+        if (zoomExpanded == expanded) return;
+        zoomExpanded = expanded;
+        if (dashboardSwitchRow != null) dashboardSwitchRow.setVisibility(expanded ? View.GONE : View.VISIBLE);
+        if (dashboardPanel != null) dashboardPanel.setVisibility(expanded ? View.GONE : View.VISIBLE);
+        if (bottomBar != null) bottomBar.setVisibility(View.GONE);
+        if (identityFrame != null) {
+            ViewGroup.LayoutParams raw = identityFrame.getLayoutParams();
+            if (raw instanceof LinearLayout.LayoutParams) {
+                LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) raw;
+                lp.height = expanded ? 0 : dp(DASHBOARD_IDENTITY_DP);
+                lp.weight = expanded ? 1f : 0f;
+                identityFrame.setLayoutParams(lp);
+            }
+            if (expanded && selected == TAB_JD && jdPage != null) {
+                identityFrame.postDelayed(() -> {
+                    if (zoomExpanded && selected == TAB_JD && !fullPageMode) jdPage.refreshZoomBounds();
+                }, 140L);
+            }
+        }
+        updateNavigationEnabled();
+        if (!expanded) scrollDashboardTop();
     }
 
     private void pollParcels() {
@@ -2244,6 +2334,10 @@ public final class MainActivity extends Activity {
             cancelSwitchAnimation(); pageDragging = false;
             switchMotion.commit(selected); renderSwitchPosition(); return;
         }
+        if (zoomExpanded) {
+            collapseCurrentIdentityZoom();
+            return;
+        }
         if (selected == TAB_TAOBAO && popupView != null) {
             if (phoneAddView != null) closePhoneAdd(true);
             else if (popupView.canGoBack()) popupView.goBack();
@@ -2271,6 +2365,7 @@ public final class MainActivity extends Activity {
     @Override protected void onPause() {
         activityResumed = false;
         stopParcelPolling();
+        stopZoomPolling();
         prewarmHandler.removeCallbacks(prewarmNextRunnable);
         themePreview = false;
         if (themeTransition != null) themeTransition.cancel();
@@ -2294,6 +2389,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         activityResumed = true;
         startParcelPolling();
+        startZoomPolling();
         updateTaobaoDeadline();
         scanHandler.removeCallbacks(scanWatch);
         scanHandler.post(scanWatch);
@@ -2315,6 +2411,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onDestroy() {
         stopParcelPolling();
+        stopZoomPolling();
         prewarmHandler.removeCallbacks(prewarmNextRunnable);
         if (themeTransition != null) themeTransition.cancel();
         if (themeButton != null) themeButton.destroyRenderer();

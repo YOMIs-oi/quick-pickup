@@ -55,9 +55,35 @@ final class CainiaoPage extends FrameLayout {
     private WebView parcelsWeb;
     private String parcelsMarkup;
     private boolean dark, active, prewarming, checking, installed, committed;
+    private boolean dashboardMode = true;
     private Runnable onSettled;
 
     void setOnSettled(Runnable listener) { onSettled = listener; }
+
+    void setDashboardMode(boolean value) {
+        if (dashboardMode == value) return;
+        dashboardMode = value;
+        if (web != null) {
+            web.evaluateJavascript("document.documentElement&&document.documentElement.toggleAttribute('data-hc-dashboard',"
+                + value + ");", null);
+        }
+        if (value) destroyParcelsWeb();
+        else syncParcels();
+    }
+
+    void readIdentityExpanded(android.webkit.ValueCallback<String> callback) {
+        if (web == null) {
+            callback.onReceiveValue("false");
+            return;
+        }
+        web.evaluateJavascript("(function(){return !!document.querySelector('#hc-cainiao-card [aria-expanded=\"true\"]')})()", callback);
+    }
+
+    void collapseIdentityZoom() {
+        if (web == null) return;
+        web.evaluateJavascript("(function(){var e=document.querySelector('#hc-cainiao-card [aria-expanded=\"true\"]');"
+            + "if(e){e.click();return true}return false})()", null);
+    }
 
     private void notifySettled() {
         Runnable listener = onSettled;
@@ -331,6 +357,7 @@ final class CainiaoPage extends FrameLayout {
      */
     private void syncParcels() {
         boolean show = active && "ready".equals(phase) && geometryWidth > 0
+            && !dashboardMode
             && cover.getVisibility() != VISIBLE && errorPanel.getVisibility() != VISIBLE
             && loginPanel.getVisibility() != VISIBLE && !isLoginRequired();
         if (!show) {
@@ -496,7 +523,9 @@ final class CainiaoPage extends FrameLayout {
         }
         WebView expected = web;
         long token = generation;
-        String update = "window.HandyCodeCainiaoLayout?HandyCodeCainiaoLayout.update(" + dark + "," + geometryExpanded + "):'install'";
+        String update = "document.documentElement&&document.documentElement.toggleAttribute('data-hc-dashboard',"
+            + dashboardMode + ");window.HandyCodeCainiaoLayout?HandyCodeCainiaoLayout.update("
+            + dark + "," + geometryExpanded + "):'install'";
         checking = true;
         web.evaluateJavascript(installed ? update : bootstrap + "\n;" + update, value -> {
             if (expected != web || token != generation) return;

@@ -73,7 +73,20 @@ final class JdPage extends FrameLayout {
 
     void setDashboardMode(boolean value) {
         dashboardMode = value;
+        identity.setDashboardMode(value);
         updatePresentation();
+    }
+
+    void readIdentityExpanded(android.webkit.ValueCallback<String> callback) {
+        identity.readIdentityExpanded(callback);
+    }
+
+    void collapseIdentityZoom() {
+        identity.collapseIdentityZoom();
+    }
+
+    void refreshZoomBounds() {
+        identity.refreshZoomBounds();
     }
 
     /** Read-only projection of the official order rows for the unified list. */

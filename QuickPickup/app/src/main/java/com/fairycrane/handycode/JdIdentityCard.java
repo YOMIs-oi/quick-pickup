@@ -50,6 +50,31 @@ final class JdIdentityCard extends LinearLayout {
         }
     };
 
+    void setDashboardMode(boolean value) {
+        title.setVisibility(value ? INVISIBLE : VISIBLE);
+    }
+
+    void readIdentityExpanded(android.webkit.ValueCallback<String> callback) {
+        if (web == null) {
+            callback.onReceiveValue("false");
+            return;
+        }
+        web.evaluateJavascript("(function(){return !!document.querySelector('[aria-expanded=\"true\"]')})()", callback);
+    }
+
+    void collapseIdentityZoom() {
+        if (web == null) return;
+        web.evaluateJavascript("(function(){var e=document.querySelector('[aria-expanded=\"true\"]');"
+            + "if(e){e.click();return true}return false})()", null);
+    }
+
+    void refreshZoomBounds() {
+        if (web == null) return;
+        int available = Math.max(180, (int)((availableHeight.getAsInt() - heading.getMeasuredHeight()) / getResources().getDisplayMetrics().density));
+        web.evaluateJavascript("window.HandyJdIdentity&&(window.HandyJdIdentity.setAvailable(" + available
+            + "),window.HandyJdIdentity.snapshot());", null);
+    }
+
     JdIdentityCard(Context context, Runnable changed, IntSupplier availableHeight, JdPage.Skeleton skeleton) {
         super(context);
         this.changed = changed;

@@ -11,6 +11,7 @@ html[data-hc-cainiao-card] #root{position:fixed!important;left:0!important;top:0
 #hc-cainiao-card{box-sizing:border-box;margin:12px 10px 24px;border:1px solid #e9ecf0;border-radius:16px;background:#fff;color:#242b37;font:14px/1.5 system-ui,sans-serif}
 #hc-cainiao-card header{box-sizing:border-box;height:53px;display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-bottom:1px solid #f0f2f5}
 #hc-cainiao-card h2{margin:0;font-size:16px;font-weight:650}
+html[data-hc-dashboard] #hc-cainiao-card h2{visibility:hidden!important}
 #hc-cainiao-card button{padding:5px 0;color:#536071;background:none;border:0;font:inherit;font-size:12px}
 #hc-cainiao-card #identity-content{box-sizing:border-box;position:relative;min-width:0;height:var(--hc-identity-height,202px);padding:16px;display:flex;align-items:center;justify-content:center}
 #hc-cainiao-card .hc-cainiao-scan{display:flex;flex-direction:column;width:100%;gap:12px;text-align:center}

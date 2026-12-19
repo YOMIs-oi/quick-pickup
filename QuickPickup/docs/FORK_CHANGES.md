@@ -76,6 +76,18 @@
 - 已知边界（已写入 README）：这是基于 DOM 的适配，没有真实账号验证；若官方 DOM/CSS 字段改变，列表可能暂时识别不到包裹。京东官方物流官网查询仍不并入商城订单待取列表。完整页面、身份码框、我的码、主题和自定义身份码功能保留。
 - 版本升至 `0.10.0-quick5`（47）。
 
+## 1.5 仪表盘修整：框内标题、JD 精简模式、放大占满（0.10.1-quick6）
+
+- 四个平台的身份码框都隐藏自身原有“身份码”标题，让 `identityBadge`（图标 + “菜鸟 / 淘宝 / 拼多多 / 京东身份码”）成为框内唯一标题：
+  - `taobao.html`：`html[data-hc-dashboard] .hc-card:first-of-type>.hc-heading h2{visibility:hidden!important}`；
+  - `pdd-layout.js`：`html[data-hc-dashboard] .hc-pdd-card:first-child>.hc-pdd-heading h2{visibility:hidden!important}`；
+  - `cainiao-layout.js`：`html[data-hc-dashboard] #hc-cainiao-card h2{visibility:hidden!important}`，由 `CainiaoPage.dashboardMode` 在 `inspect()` 的 update 脚本里切换 `data-hc-dashboard`；
+  - `JdIdentityCard.setDashboardMode(true)` 将原生标题设为 `INVISIBLE`，`JdPage.setDashboardMode()` 透传。
+- `MainActivity.buildUi()` 末尾新增 `applyDashboardPageMode(!fullPageMode)`，启动时就调用 `jdPage.setDashboardMode(true)`（此前 JD 的 `dashboardMode` 默认 false，只有切换“完整页面”时才更新，导致徽标后露出原“身份码”标题和原待取卡片）。同时 `applyDashboardPageMode` 增加 `cainiaoPage.setDashboardMode`，并把仪表盘徽标高度调到 38dp、顶部 14dp，完整盖在原标题位置上。
+- 身份码放大修复：新增 `zoomPoll`（250ms，仅在 activity resumed 且非完整页面时）、`requestIdentityExpanded`（各页读取 `[aria-expanded=true]`）、`collapseCurrentIdentityZoom`。`setIdentityZoomExpanded(true)` 把 `identityFrame` 从固定 280dp 改成 weight=1，隐藏 `dashboardSwitchRow`、`dashboardPanel` 和 `bottomBar`，使官方 `pickup-motion.js` / JD `jd-identity.js` 的放大动画能使用完整 WebView 高度；`false` 时恢复高度和仪表盘，并滚回顶部。
+- `PddPage.readIdentityExpanded/collapseIdentityZoom`、`CainiaoPage.readIdentityExpanded/collapseIdentityZoom`、`JdPage/JdIdentityCard.readIdentityExpanded/collapseIdentityZoom/refreshZoomBounds` 提供读取与还原；JD 在放大后 140ms 调用 `refreshZoomBounds()`，按新的 `results` 高度更新 `HandyJdIdentity.setAvailable`。`goBack()` 在放大时先收回，`setFullPageMode(true)` 在放大时先收回；`updateNavigationEnabled` 在放大时禁用翻页滑动。`onPause/onResume/onDestroy` 启停 zoom 轮询。
+- 版本升至 `0.10.1-quick6`（48）。
+
 ## 2. 主界面与快捷入口
 
 修改 `MainActivity.java`：
@@ -87,7 +99,7 @@
 
 修改 `AndroidManifest.xml` / `strings.xml` / `xml/shortcuts.xml` / `drawable/ic_my_codes.xml` / `styles.xml`：
 
-- `applicationId` 仍为 `com.fairycrane.handycode`，当前版本为 `0.10.0-quick5`（47），应用名改为“取件快码”；
+- `applicationId` 仍为 `com.fairycrane.handycode`，当前版本为 `0.10.1-quick6`（48），应用名改为“取件快码”；
 - 注册两个 `exported=false` 的内部 Activity；
 - 静态快捷方式从 2 个补全为 5 个：菜鸟、淘宝、拼多多、京东、我的身份码；前四个仍复用 `MainActivity` 的 `provider` extra，我的身份码使用 `open_my_codes=1` 字符串 extra（避免 AAPT 对 shortcut `<extra android:valueType>` 的枚举校验问题）。
 
