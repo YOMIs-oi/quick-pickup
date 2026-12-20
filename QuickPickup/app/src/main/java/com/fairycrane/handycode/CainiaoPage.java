@@ -46,6 +46,8 @@ final class CainiaoPage extends FrameLayout {
     private final TextView status;
     private final Button retry;
     private final ScrollView loginPanel;
+    private final LinearLayout loginContent;
+    private final ImageView loginLogo;
     private final TextView loginHint;
     private final Button loginAction;
     private final String bootstrap;
@@ -63,12 +65,48 @@ final class CainiaoPage extends FrameLayout {
     void setDashboardMode(boolean value) {
         if (dashboardMode == value) return;
         dashboardMode = value;
+        applyLoginPanelLayout();
         if (web != null) {
             web.evaluateJavascript("document.documentElement&&document.documentElement.toggleAttribute('data-hc-dashboard',"
                 + value + ");", null);
         }
         if (value) destroyParcelsWeb();
         else syncParcels();
+    }
+
+    boolean isShowingLoginOrError() {
+        return isLoginRequired() || errorPanel.getVisibility() == VISIBLE;
+    }
+
+    private void applyLoginPanelLayout() {
+        if (loginContent == null || loginLogo == null) return;
+        if (dashboardMode) {
+            loginContent.setPadding(dp(20), dp(18), dp(20), dp(16));
+            LinearLayout.LayoutParams logoLp = (LinearLayout.LayoutParams) loginLogo.getLayoutParams();
+            logoLp.width = dp(48);
+            logoLp.height = dp(48);
+            loginLogo.setLayoutParams(logoLp);
+            loginHint.setTextSize(14);
+            ((LinearLayout.LayoutParams) loginHint.getLayoutParams()).topMargin = dp(10);
+            ((LinearLayout.LayoutParams) loginAction.getLayoutParams()).topMargin = dp(12);
+            loginAction.setMinHeight(dp(40));
+            loginAction.setMinimumHeight(dp(40));
+            loginAction.setTextSize(14);
+            loginAction.setPadding(dp(16), dp(8), dp(16), dp(8));
+        } else {
+            loginContent.setPadding(dp(24), dp(28), dp(24), dp(28));
+            LinearLayout.LayoutParams logoLp = (LinearLayout.LayoutParams) loginLogo.getLayoutParams();
+            logoLp.width = dp(96);
+            logoLp.height = dp(96);
+            loginLogo.setLayoutParams(logoLp);
+            loginHint.setTextSize(16);
+            ((LinearLayout.LayoutParams) loginHint.getLayoutParams()).topMargin = dp(24);
+            ((LinearLayout.LayoutParams) loginAction.getLayoutParams()).topMargin = dp(24);
+            loginAction.setMinHeight(dp(48));
+            loginAction.setMinimumHeight(dp(48));
+            loginAction.setTextSize(16);
+            loginAction.setPadding(dp(16), dp(12), dp(16), dp(12));
+        }
     }
 
     void readIdentityExpanded(android.webkit.ValueCallback<String> callback) {
@@ -123,17 +161,17 @@ final class CainiaoPage extends FrameLayout {
         loginPanel.setFillViewport(true);
         loginPanel.setVerticalScrollBarEnabled(false);
         loginPanel.setVisibility(GONE);
-        LinearLayout loginContent = new LinearLayout(context);
+        loginContent = new LinearLayout(context);
         loginContent.setOrientation(LinearLayout.VERTICAL);
         loginContent.setGravity(Gravity.CENTER);
         loginContent.setPadding(dp(24), dp(28), dp(24), dp(28));
         loginPanel.addView(loginContent, new ScrollView.LayoutParams(-1, -2));
 
-        ImageView logo = new ImageView(context);
-        logo.setImageResource(R.drawable.ic_cainiao_official);
-        logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        logo.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-        loginContent.addView(logo, new LinearLayout.LayoutParams(dp(96), dp(96)));
+        loginLogo = new ImageView(context);
+        loginLogo.setImageResource(R.drawable.ic_cainiao_official);
+        loginLogo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        loginLogo.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        loginContent.addView(loginLogo, new LinearLayout.LayoutParams(dp(96), dp(96)));
 
         loginHint = new TextView(context);
         loginHint.setText("如果需要使用菜鸟身份码，\n请先登录淘宝");
@@ -157,6 +195,7 @@ final class CainiaoPage extends FrameLayout {
         LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(-1, -2);
         actionParams.topMargin = dp(24);
         loginContent.addView(loginAction, actionParams);
+        applyLoginPanelLayout();
         addView(loginPanel, new LayoutParams(-1, -1));
 
         String script = "";

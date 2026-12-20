@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.fairycrane.handycode" android:versionCode="49" android:versionName="0.11.0-quick7">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.fairycrane.handycode" android:versionCode="55" android:versionName="0.12.5-quick13">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
     <queries>

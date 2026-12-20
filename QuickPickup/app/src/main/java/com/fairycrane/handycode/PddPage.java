@@ -208,12 +208,30 @@ final class PddPage extends LinearLayout {
             + "?window.HandyCodeDashboardParcels():null}catch(e){return null}})()", callback);
     }
 
-    void refreshDashboardParcels() {
+    void refreshDashboardParcels(boolean activeTab) {
         if (destroyed) return;
-        showPage();
+        if (activeTab) {
+            showPage();
+        } else if (web == null) {
+            prewarmPage();
+            return;
+        } else {
+            web.onResume();
+        }
         if (web == null) return;
         web.evaluateJavascript("(function(){var b=document.querySelector('[data-hc-pdd-refresh=\"parcels\"]');"
             + "if(b){b.click();return true}return false})()", null);
+        if (!activeTab) {
+            postDelayed(() -> {
+                if (!destroyed && prewarming) pausePage();
+            }, 4500L);
+        }
+    }
+
+    boolean isShowingLoginOrError() {
+        if (actions.getVisibility() == View.VISIBLE) return true;
+        if (web != null && UrlPolicy.isPddAuthPage(web.getUrl())) return true;
+        return false;
     }
 
     void scrollDashboardTop() {

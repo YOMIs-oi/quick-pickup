@@ -97,6 +97,21 @@
 - 待取列表脚注更新为说明手动查询仅存本机、不代表官方待取；并新增 `截图/07-手动查询取件码-合成测试数据.png`、`截图/08-查询取件码弹窗.png`（均为合成示例）。
 - 新增 `tests/WaybillResultParserTest.java`，并在 `build-android.ps1` 的 Java 回归列表与测试运行中登记（`WaybillResultParser` 也在测试 javac 列表）。版本升至 `0.11.0-quick7`（49）。
 
+## 1.7 后台直查增强、生命周期修复与界面美术重排（0.12.0-quick8）
+
+- **后台查询引擎升级（`WaybillQueryManager.java` / `WaybillResultParser.java`）**：
+  - 将后台 WebView 从 `1×1` 改为放置于不透明主界面之后的完整移动端视口 `FrameLayout` 容器，保证 H5/React 页面正常排版和事件响应，空闲时暂停并隐藏。
+  - 新增 FIFO 任务队列与 `auto` 自动平台回退（优先查询已登录平台，未命中自动切换另一平台），实时通过 `onProgress` 更新列表中的查询卡片；支持单条取消。
+  - 增强表单/按钮选择器回退与按 generation 隔离的状态标记（`data-hc-wq-gen`），防止连续查询读到旧 DOM；支持提前识别登录、安全验证和明确“未查询到”提示。
+  - `WaybillResultParser` 新增日期/热线误识别防护、快递公司识别、更多取件码标签、`detectProblem()` 状态分类以及 `extractWaybill()` 剪贴板短信单号提取。
+- **应用缺陷修复（`MainActivity.java` / `JdPage.java` / `PddPage.java` / `CainiaoPage.java`）**：
+  - `JdPage` 在 `dashboardMode` 下隐藏 `logout`，新增不破坏后台暂停态的 `refreshFromDashboard(boolean activeTab)` 与 `isShowingLoginOrError()`；`PddPage` 同步提供 `refreshDashboardParcels(boolean activeTab)` 与 `isShowingLoginOrError()`。
+  - `CainiaoPage` 的未登录提示面板适配紧凑仪表盘高度，点击“前往淘宝登录”自动打开完整页面淘宝登录。
+  - `MainActivity` 在当前平台处于登录/报错态时自动隐藏 `identityBadge`；完整页面下恢复 `titleViewport` 平台标题；修复 `dashboard-parcels.js` 注入位置至 `</body>` 前；修复无登录态时列表永久显示加载中的问题。
+- **界面美术与交互重排（`AppTheme.java` / `MainActivity.java`）**：
+  - `AppTheme` 新增柔和强调色、平台分色与浅底徽标 token；统一顶部按钮 34dp 高度与水波纹描边胶囊；四平台切换条升级为圆角卡片分段底座；包裹卡片加入左侧平台色条、分色来源徽标、等宽大号取件码、一键复制以及查询中/待查/空状态卡片；“添加包裹”弹窗支持 3 段平台选择与剪贴板智能粘贴。
+- 扩展 `tests/WaybillResultParserTest.java`，版本升至 `0.12.0-quick8`（versionCode 50），全量 Java 与 23 个 Node.js 回归测试及 Release 签名校验通过。
+
 ## 2. 主界面与快捷入口
 
 修改 `MainActivity.java`：
@@ -108,7 +123,7 @@
 
 修改 `AndroidManifest.xml` / `strings.xml` / `xml/shortcuts.xml` / `drawable/ic_my_codes.xml` / `styles.xml`：
 
-- `applicationId` 仍为 `com.fairycrane.handycode`，当前版本为 `0.11.0-quick7`（49），应用名改为“取件快码”；
+- `applicationId` 仍为 `com.fairycrane.handycode`，当前版本为 `0.12.5-quick13`（55），应用名改为“取件快码”；
 - 注册两个 `exported=false` 的内部 Activity；
 - 静态快捷方式从 2 个补全为 5 个：菜鸟、淘宝、拼多多、京东、我的身份码；前四个仍复用 `MainActivity` 的 `provider` extra，我的身份码使用 `open_my_codes=1` 字符串 extra（避免 AAPT 对 shortcut `<extra android:valueType>` 的枚举校验问题）。
 

@@ -122,10 +122,34 @@ final class JdPage extends FrameLayout {
         return result;
     }
 
-    void refreshFromDashboard() {
+    void refreshFromDashboard(boolean activeTab) {
         if (destroyed) return;
-        showPage();
-        reload();
+        if (activeTab) {
+            showPage();
+            reload();
+            return;
+        }
+        if (web == null) {
+            prewarmPage();
+            return;
+        }
+        prewarming = true;
+        paused = false;
+        web.onResume();
+        if (!loading) {
+            generation++;
+            inFlight = false;
+            beginLoading();
+            web.loadUrl(JdUrlPolicy.ORDERS);
+        } else {
+            sample();
+            schedule();
+            armTimeout();
+        }
+    }
+
+    boolean isShowingLoginOrError() {
+        return loginVisible || identity.wantsLogin();
     }
 
     void scrollDashboardTop() {
@@ -553,7 +577,7 @@ final class JdPage extends FrameLayout {
         }
         results.setVisibility(showWeb || identityLogin ? GONE : VISIBLE);
         card.setVisibility(dashboardMode ? GONE : VISIBLE);
-        logout.setVisibility(!showWeb && !identityLogin && (orderSignedIn || identitySignedIn) ? VISIBLE : GONE);
+        logout.setVisibility(!dashboardMode && !showWeb && !identityLogin && (orderSignedIn || identitySignedIn) ? VISIBLE : GONE);
         skeleton.setAnimating(!prewarming && loading && !paused && !showWeb);
     }
 

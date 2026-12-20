@@ -1,5 +1,5 @@
 param([string]$AndroidSdk=$env:ANDROID_SDK_ROOT,[string]$JavaHome=$env:JAVA_HOME,
-    [ValidateSet('Release','Debug')][string]$Configuration='Release')
+    [ValidateSet('Release','Debug')][string]$Configuration='Release',[string]$D8Jar='')
 $ErrorActionPreference='Stop'
 $projectRoot=$PSScriptRoot
 if (-not $AndroidSdk) { $AndroidSdk=$env:ANDROID_HOME }
@@ -17,12 +17,25 @@ $java=Join-Path $JavaHome 'bin\java.exe'
 $javac=Join-Path $JavaHome 'bin\javac.exe'
 $keytool=Join-Path $JavaHome 'bin\keytool.exe'
 $androidJar=Join-Path $AndroidSdk 'platforms\android-35\android.jar'
+if (-not (Test-Path -LiteralPath $androidJar)) {
+    $fallbackPlatform = Get-ChildItem -LiteralPath (Join-Path $AndroidSdk 'platforms') -Directory -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'android.jar') } |
+        Sort-Object Name -Descending | Select-Object -First 1
+    if ($fallbackPlatform) { $androidJar = Join-Path $fallbackPlatform.FullName 'android.jar' }
+}
 $siteDataJar=Join-Path $projectRoot 'third_party\androidx-webkit-1.13.0\site-data-compat.jar'
 $siteDataHash=((Get-Content -LiteralPath ($siteDataJar+'.sha256') -Raw).Trim() -split '\s+')[0]
 if ((Get-FileHash -LiteralPath $siteDataJar -Algorithm SHA256).Hash.ToLowerInvariant() -ne $siteDataHash) {throw 'Site-data library checksum mismatch'}
 $toolRoot=Join-Path $AndroidSdk 'build-tools\36.0.0'
+if (-not (Test-Path -LiteralPath (Join-Path $toolRoot 'aapt2.exe'))) {
+    $fallbackTool = Get-ChildItem -LiteralPath (Join-Path $AndroidSdk 'build-tools') -Directory -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'aapt2.exe') } |
+        Sort-Object Name -Descending | Select-Object -First 1
+    if ($fallbackTool) { $toolRoot = $fallbackTool.FullName }
+}
+if (-not $D8Jar) { $D8Jar = Join-Path $toolRoot 'lib\d8.jar' }
 foreach($required in @($java,$javac,$keytool,$androidJar,(Join-Path $toolRoot 'aapt2.exe'),
-    (Join-Path $toolRoot 'lib\d8.jar'),(Join-Path $toolRoot 'lib\apksigner.jar'))) {
+    $D8Jar,(Join-Path $toolRoot 'lib\apksigner.jar'))) {
     if (-not (Test-Path -LiteralPath $required)) {throw ('Missing: '+$required)}
 }
 function Invoke-Checked {
@@ -120,7 +133,7 @@ foreach ($test in (Get-ChildItem -LiteralPath (Join-Path $projectRoot 'tests') -
 }
 Write-Output '4/6 Produce DEX'
 $classFiles=@(Get-ChildItem -LiteralPath $classes -Recurse -Filter '*.class' -File | ForEach-Object {$_.FullName})
-$d8Args=@('-cp',(Join-Path $toolRoot 'lib\d8.jar'),'com.android.tools.r8.D8',
+$d8Args=@('-cp',$D8Jar,'com.android.tools.r8.D8',
     '--lib',$androidJar,'--min-api','26','--output',$dex,$siteDataJar)+$classFiles
 Invoke-Checked $java $d8Args
 foreach($compressionAssembly in @('System.IO.Compression','System.IO.Compression.FileSystem')) {

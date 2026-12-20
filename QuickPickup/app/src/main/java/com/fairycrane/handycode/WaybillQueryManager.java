@@ -2,228 +2,658 @@ package com.fairycrane.handycode;
 
 import android.content.Context;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
+import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.PermissionRequest;
 import android.webkit.SslErrorHandler;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.LinearLayout;
+import android.widget.FrameLayout;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.zip.GZIPInputStream;
 import org.json.JSONObject;
 import org.json.JSONTokener;
 
 /**
- * Queries one waybill on the already-authorized official mobile page in an
- * invisible WebView. It only reads the result the official page renders; it
- * never writes to a platform account. A result is shown as a local, manually
- * queried item and is deliberately not mixed into any official pending list.
+ * Queries waybill numbers on already-authorized official mobile pages in an
+ * occluded full-viewport WebView behind the opaque main UI. Supports FIFO
+ * queueing, automatic Taobao/Pinduoduo fallback, and strict per-platform host
+ * isolation so a previous platform's page can never contaminate the next query.
  */
 final class WaybillQueryManager {
-    interface Callback { void onFinished(Result result); }
+    interface Listener {
+        void onProgress(String waybill, String platform, String statusText);
+        void onFinished(Result result);
+    }
 
     static final class Result {
         final boolean success;
-        final String code, station, detail, message;
+        final String platform, waybill, code, station, courier, detail, message;
+        final WaybillResultParser.Problem problem;
 
-        private Result(boolean success, String code, String station, String detail, String message) {
+        private Result(boolean success, String platform, String waybill, String code,
+                String station, String courier, String detail, String message,
+                WaybillResultParser.Problem problem) {
             this.success = success;
+            this.platform = platform == null ? "" : platform;
+            this.waybill = waybill == null ? "" : waybill;
             this.code = code == null ? "" : code;
             this.station = station == null ? "" : station;
+            this.courier = courier == null ? "" : courier;
             this.detail = detail == null ? "" : detail;
             this.message = message == null ? "" : message;
+            this.problem = problem == null ? WaybillResultParser.Problem.NONE : problem;
         }
 
-        static Result found(String code, String station, String detail) {
-            return new Result(true, code, station, detail, "");
+        static Result found(String platform, String waybill, String code,
+                String station, String courier, String detail) {
+            return new Result(true, platform, waybill, code, station, courier, detail, "",
+                WaybillResultParser.Problem.NONE);
         }
 
-        static Result failed(String message) {
-            return new Result(false, "", "", "", message);
+        static Result failed(String platform, String waybill, String message,
+                WaybillResultParser.Problem problem) {
+            return new Result(false, platform, waybill, "", "", "", "", message, problem);
         }
     }
 
-    private static final long QUERY_TIMEOUT_MS = 30000L;
+    private static final class AttemptOutcome {
+        final WaybillResultParser.Problem problem;
+        final String message;
+
+        AttemptOutcome(WaybillResultParser.Problem problem, String message) {
+            this.problem = problem == null ? WaybillResultParser.Problem.NONE : problem;
+            this.message = message == null ? "" : message;
+        }
+    }
+
+    private static final class Task {
+        final String waybill;
+        final String requestedPlatform;
+        final List<String> platforms;
+        final Map<String, AttemptOutcome> outcomes = new LinkedHashMap<>();
+        int platformIndex;
+
+        Task(String waybill, String requestedPlatform, List<String> platforms) {
+            this.waybill = waybill;
+            this.requestedPlatform = requestedPlatform;
+            this.platforms = platforms;
+        }
+
+        String currentPlatform() {
+            return platformIndex >= 0 && platformIndex < platforms.size()
+                ? platforms.get(platformIndex) : "taobao";
+        }
+    }
+
+    private static final long SINGLE_PLATFORM_TIMEOUT_MS = 22000L;
+    private static final long PAGE_START_FALLBACK_MS = 4500L;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final WebView web;
+    private final Listener listener;
+    private final Deque<Task> queue = new ArrayDeque<>();
+    private final Map<String, byte[]> pddAppBundleCache = new ConcurrentHashMap<>();
+    private final String pddSameOriginScript;
     private final Runnable tick = this::runTick;
-    private Callback callback;
-    private String platform = "", waybill = "";
+    private Task currentTask;
     private int generation;
-    private boolean active, submitted;
-    private long deadline, submittedAt;
+    private boolean active, pageStarted, submitted, destroyed;
+    private long startedAt, deadline, submittedAt;
+    private String lastStage = "", lastUrl = "";
 
-    WaybillQueryManager(Context context, LinearLayout host, Callback callback) {
-        this.callback = callback;
+    WaybillQueryManager(Context context, FrameLayout host, Listener listener) {
+        this.listener = listener;
+        String sameOrigin = "";
+        try {
+            sameOrigin = WebAssets.readText(context.getAssets(), "pdd-same-origin.js");
+        } catch (IOException ignored) {}
+        this.pddSameOriginScript = sameOrigin;
         web = new WebView(context);
         web.setBackgroundColor(Color.TRANSPARENT);
+        // Keep the WebView on-screen and non-zero alpha behind the opaque rootLayout
+        // so OEM WebView builds do not throttle React hydration, layout, or timers.
         web.setAlpha(0.01f);
+        web.setClickable(false);
         web.setFocusable(false);
+        web.setFocusableInTouchMode(false);
         web.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        web.setVisibility(View.INVISIBLE);
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
+        settings.setTextZoom(100);
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
+        settings.setSafeBrowsingEnabled(true);
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
         cookies.setAcceptThirdPartyCookies(web, true);
         web.setWebViewClient(new WebViewClient() {
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (pddSameOriginScript.isEmpty() || !"GET".equals(request.getMethod())) return null;
+                String url = request.getUrl().toString();
+                if (!UrlPolicy.isPddAppBundle(url)) return null;
+                byte[] bytes = loadPddAppBundle(url);
+                if (bytes == null) return null;
+                Map<String, String> headers = new HashMap<>();
+                headers.put("Cache-Control", "no-store");
+                headers.put("Access-Control-Allow-Origin", "https://m.pinduoduo.net");
+                return new WebResourceResponse("application/javascript", "UTF-8", 200, "OK",
+                    headers, new ByteArrayInputStream(bytes));
+            }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String scheme = request.getUrl().getScheme();
                 return scheme == null || !(scheme.equalsIgnoreCase("https") || scheme.equalsIgnoreCase("http"));
             }
-            @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request.isForMainFrame()) finish(Result.failed("官方查询页暂时无法打开，请检查网络后重试。"));
+            @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                if (active && currentTask != null && urlMatchesPlatform(url, currentTask.currentPlatform())) {
+                    pageStarted = true;
+                }
             }
-            @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, android.net.http.SslError error) {
-                handler.cancel();
-                finish(Result.failed("官方查询页安全连接失败，请稍后重试。"));
+            @Override public void onPageFinished(WebView view, String url) {
+                if (active && currentTask != null && urlMatchesPlatform(url, currentTask.currentPlatform())) {
+                    pageStarted = true;
+                    CookieManager.getInstance().flush();
+                }
+            }
+            @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (active && request.isForMainFrame()
+                        && currentTask != null && urlMatchesPlatform(request.getUrl().toString(), currentTask.currentPlatform())) {
+                    failAttempt(platformName(currentTask.currentPlatform()) + "查询页暂时无法打开，请检查网络后重试。",
+                        WaybillResultParser.Problem.NONE);
+                }
+            }
+            @Override public void onReceivedSslError(WebView view, SslErrorHandler sslHandler, android.net.http.SslError error) {
+                sslHandler.cancel();
+                if (active && currentTask != null) {
+                    failAttempt(platformName(currentTask.currentPlatform()) + "查询页安全连接失败，请稍后重试。",
+                        WaybillResultParser.Problem.NONE);
+                }
             }
             @Override public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
-                finish(Result.failed("官方查询页组件已停止，请重试。"));
+                if (active) {
+                    failAttempt("官方查询页组件已停止，请重试。", WaybillResultParser.Problem.NONE);
+                }
                 return true;
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
             @Override public void onPermissionRequest(PermissionRequest request) { request.deny(); }
         });
-        host.addView(web, new LinearLayout.LayoutParams(1, 1));
+        host.addView(web, 0, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        web.onPause();
     }
 
-    boolean isBusy() { return active; }
+    private static boolean urlMatchesPlatform(String url, String platform) {
+        if (url == null || url.isEmpty() || "about:blank".equals(url)) return false;
+        String host = extractHost(url);
+        if (host.isEmpty()) return false;
+        if ("pdd".equals(platform)) {
+            return host.contains("pinduoduo") || host.contains("yangkeduo");
+        }
+        return host.contains("taobao") || host.contains("tmall") || host.contains("cainiao")
+            || host.contains("alipay") || host.contains("alibaba");
+    }
 
-    void query(String platform, String waybill, Callback callback) {
-        if (active) {
-            callback.onFinished(Result.failed("上一个单号还在查询，请稍候。"));
+    private static String extractHost(String url) {
+        try {
+            String host = Uri.parse(url).getHost();
+            return host == null ? "" : host.toLowerCase(Locale.ROOT);
+        } catch (RuntimeException ignored) {
+            return "";
+        }
+    }
+
+    boolean isBusy() { return active || !queue.isEmpty(); }
+
+    boolean isQuerying(String waybill) {
+        String normalized = normalizeWaybill(waybill);
+        if (normalized.isEmpty()) return false;
+        if (currentTask != null && currentTask.waybill.equalsIgnoreCase(normalized)) return true;
+        for (Task task : queue) {
+            if (task.waybill.equalsIgnoreCase(normalized)) return true;
+        }
+        return false;
+    }
+
+    /** Enqueues a background query. Platform may be "auto", "taobao", or "pdd". */
+    void enqueue(String requestedPlatform, String waybill, boolean preferPddFirst) {
+        if (destroyed) return;
+        String normalized = normalizeWaybill(waybill);
+        if (normalized.isEmpty()) return;
+        if (currentTask != null && currentTask.waybill.equalsIgnoreCase(normalized)) return;
+        for (Task existing : queue) {
+            if (existing.waybill.equalsIgnoreCase(normalized)) return;
+        }
+        List<String> platforms = new ArrayList<>(2);
+        if ("taobao".equals(requestedPlatform)) {
+            platforms.add("taobao");
+        } else if ("pdd".equals(requestedPlatform)) {
+            platforms.add("pdd");
+        } else {
+            if (preferPddFirst) {
+                platforms.add("pdd");
+                platforms.add("taobao");
+            } else {
+                platforms.add("taobao");
+                platforms.add("pdd");
+            }
+        }
+        Task task = new Task(normalized, requestedPlatform == null ? "auto" : requestedPlatform, platforms);
+        queue.addLast(task);
+        if (listener != null && active) {
+            listener.onProgress(normalized, task.currentPlatform(), "排队等待后台查询…");
+        }
+        if (!active) startNextTask();
+    }
+
+    void cancel(String waybill) {
+        String normalized = normalizeWaybill(waybill);
+        if (normalized.isEmpty()) return;
+        Iterator<Task> it = queue.iterator();
+        while (it.hasNext()) {
+            if (it.next().waybill.equalsIgnoreCase(normalized)) {
+                it.remove();
+            }
+        }
+        if (currentTask != null && currentTask.waybill.equalsIgnoreCase(normalized)) {
+            currentTask = null;
+            active = false;
+            generation++;
+            handler.removeCallbacks(tick);
+            web.stopLoading();
+            startNextTask();
+        }
+    }
+
+    private void startNextTask() {
+        if (destroyed) return;
+        currentTask = queue.pollFirst();
+        if (currentTask == null) {
+            active = false;
+            handler.removeCallbacks(tick);
+            web.stopLoading();
+            web.loadUrl("about:blank");
+            web.setVisibility(View.INVISIBLE);
+            web.onPause();
             return;
         }
-        this.platform = platform;
-        this.waybill = normalizeWaybill(waybill);
-        this.callback = callback;
+        startCurrentAttempt();
+    }
+
+    private void startCurrentAttempt() {
+        Task task = currentTask;
+        if (task == null || destroyed) return;
+        String platform = task.currentPlatform();
         generation++;
         active = true;
+        pageStarted = false;
         submitted = false;
+        lastStage = "";
+        lastUrl = "";
+        startedAt = SystemClock.elapsedRealtime();
         submittedAt = 0L;
-        deadline = SystemClock.elapsedRealtime() + QUERY_TIMEOUT_MS;
+        deadline = startedAt + SINGLE_PLATFORM_TIMEOUT_MS;
         handler.removeCallbacks(tick);
+        if (listener != null) {
+            String label = platformName(platform);
+            String prefix = task.platformIndex > 0 ? "自动切换至" : "正在后台通过";
+            listener.onProgress(task.waybill, platform, prefix + label + "查询取件码…");
+        }
+        CookieManager.getInstance().flush();
         String url = "pdd".equals(platform)
             ? "https://m.pinduoduo.net/mdkd/add-package"
             : UrlPolicy.TAOBAO_ADD_PACKAGE_ENTRY;
+        web.setVisibility(View.VISIBLE);
+        web.onResume();
         web.stopLoading();
         web.loadUrl(url);
-        handler.postDelayed(tick, 900L);
+        handler.postDelayed(tick, 800L);
     }
 
     private static String normalizeWaybill(String value) {
-        return value == null ? "" : value.replaceAll("\\s+", "").toUpperCase(Locale.ROOT);
+        return value == null ? "" : value.replaceAll("\\s+", "").replace("-", "").toUpperCase(Locale.ROOT);
+    }
+
+    private static String platformName(String platform) {
+        return "pdd".equals(platform) ? "拼多多" : "淘宝/菜鸟";
     }
 
     private void runTick() {
-        if (!active) return;
+        if (!active || currentTask == null || destroyed) return;
+        final Task task = currentTask;
+        final String platform = task.currentPlatform();
         long now = SystemClock.elapsedRealtime();
         if (now > deadline) {
-            finish(Result.failed("没有查到取件码。可能单号还没到站、需要官方验证，或官方页面暂时没有返回。请稍后重试或到“完整页面”查询。"));
+            String stageHint = submitted ? "已提交但未返回结果" : ("页面未就绪:" + (lastStage.isEmpty() ? "loading" : lastStage));
+            failAttempt(platformName(platform) + "暂未查到取件码（" + stageHint + "）。",
+                WaybillResultParser.Problem.NOT_FOUND);
+            return;
+        }
+        if (!pageStarted && now - startedAt < PAGE_START_FALLBACK_MS) {
+            handler.postDelayed(tick, 450L);
             return;
         }
         final int token = generation;
-        String js = submitted ? pollScript() : fillScript(waybill);
+        String js = submitted ? pollScript(platform) : fillScript(platform, task.waybill, token);
         web.evaluateJavascript(js, raw -> {
-            if (!active || token != generation || raw == null) return;
+            if (!active || destroyed || token != generation || currentTask != task || raw == null) return;
             String json = raw;
             try {
                 Object value = new JSONTokener(raw).nextValue();
                 if (value instanceof String) json = (String) value;
                 JSONObject data = new JSONObject(json);
                 String stage = data.optString("stage");
+                String url = data.optString("url", "");
                 String text = data.optString("text", "");
-                if ("login".equals(stage)) {
-                    finish(Result.failed("查询需要登录。请先点右上角“完整页面”，在淘宝或拼多多官方页面登录后再试。"));
+                String extra = data.optString("extra", "");
+                lastStage = stage;
+                lastUrl = url;
+
+                // Ignore stale page from a previous attempt or about:blank until target platform loads.
+                if ("blank".equals(stage) || "stale".equals(stage) || !urlMatchesPlatform(url, platform)) {
+                    handler.postDelayed(tick, 500L);
                     return;
                 }
-                if (!submitted && text.contains("您需要登录才能继续访问")) {
-                    finish(Result.failed("查询需要登录。请先点右上角“完整页面”，在淘宝或拼多多官方页面登录后再试。"));
+
+                String combinedText = extra.isEmpty() ? text : (extra + "\n" + text);
+                long elapsedAfterSubmit = submitted ? (SystemClock.elapsedRealtime() - submittedAt) : 0L;
+
+                boolean inputActive = "filled".equals(stage) || "submitted-just-now".equals(stage);
+                WaybillResultParser.Problem problem = WaybillResultParser.detectProblem(
+                    combinedText, url, submitted, elapsedAfterSubmit);
+                if ("login".equals(stage) || (!inputActive && problem == WaybillResultParser.Problem.LOGIN_REQUIRED)) {
+                    String host = extractHost(url);
+                    String detail = host.isEmpty() ? "" : ("（" + host + "）");
+                    failAttempt(platformName(platform) + "需要登录后才能查询" + detail + "。",
+                        WaybillResultParser.Problem.LOGIN_REQUIRED);
                     return;
                 }
+                if (problem == WaybillResultParser.Problem.CAPTCHA_REQUIRED) {
+                    failAttempt(platformName(platform) + "需要安全验证，请到「完整页面」手动查询。",
+                        WaybillResultParser.Problem.CAPTCHA_REQUIRED);
+                    return;
+                }
+
                 if (!submitted) {
                     if ("filled".equals(stage)) {
-                        handler.postDelayed(tick, 520L);
+                        handler.postDelayed(tick, 500L);
                         return;
                     }
                     if ("submitted-just-now".equals(stage)) {
                         submitted = true;
                         submittedAt = SystemClock.elapsedRealtime();
+                        if (listener != null) {
+                            listener.onProgress(task.waybill, platform,
+                                "已提交单号，等待" + platformName(platform) + "返回取件码…");
+                        }
                         handler.postDelayed(tick, 900L);
                         return;
                     }
-                    handler.postDelayed(tick, 700L);
+                    handler.postDelayed(tick, 650L);
                     return;
                 }
+
                 WaybillResultParser.Parsed parsed = WaybillResultParser.parse(
-                    text, waybill, SystemClock.elapsedRealtime() - submittedAt >= 900L);
+                    combinedText, task.waybill, elapsedAfterSubmit >= 750L);
                 if (parsed != null) {
-                    finish(Result.found(parsed.code, parsed.station, parsed.detail));
+                    completeTask(Result.found(platform, task.waybill, parsed.code,
+                        parsed.station, parsed.courier, parsed.detail));
                     return;
                 }
-                handler.postDelayed(tick, 700L);
+                if (problem == WaybillResultParser.Problem.PHONE_VERIFY_REQUIRED) {
+                    failAttempt("收件手机号与当前" + platformName(platform) + "账号不同，请点「完整页面 → 添加包裹」核验尾号后查看取件码。",
+                        WaybillResultParser.Problem.PHONE_VERIFY_REQUIRED);
+                    return;
+                }
+                if (problem == WaybillResultParser.Problem.ALREADY_PICKED_UP) {
+                    failAttempt("该包裹已签收或已取走，官方页面不再提供取件码。",
+                        WaybillResultParser.Problem.ALREADY_PICKED_UP);
+                    return;
+                }
+                if (problem == WaybillResultParser.Problem.IN_TRANSIT) {
+                    failAttempt(platformName(platform) + "显示包裹暂未到站（已开启追踪，到站后点重试即可更新取件码）。",
+                        WaybillResultParser.Problem.IN_TRANSIT);
+                    return;
+                }
+                if (problem == WaybillResultParser.Problem.NOT_FOUND) {
+                    failAttempt(platformName(platform) + "暂未查到该单号的取件码（可能未到站或无记录）。",
+                        WaybillResultParser.Problem.NOT_FOUND);
+                    return;
+                }
+                handler.postDelayed(tick, 650L);
             } catch (Exception ignored) {
-                handler.postDelayed(tick, 700L);
+                handler.postDelayed(tick, 650L);
             }
         });
     }
 
-    private void finish(Result result) {
-        if (!active) return;
+    private void failAttempt(String message, WaybillResultParser.Problem problem) {
+        if (!active || currentTask == null) return;
+        Task task = currentTask;
+        String current = task.currentPlatform();
+        task.outcomes.put(current, new AttemptOutcome(problem, message));
+
+        // Definitive hits on this platform (parcel exists, just picked up, not arrived, or needs phone verify):
+        if (problem == WaybillResultParser.Problem.ALREADY_PICKED_UP
+                || problem == WaybillResultParser.Problem.IN_TRANSIT
+                || problem == WaybillResultParser.Problem.PHONE_VERIFY_REQUIRED) {
+            completeTask(Result.failed(current, task.waybill, message, problem));
+            return;
+        }
+
+        if (task.platformIndex + 1 < task.platforms.size()) {
+            task.platformIndex++;
+            startCurrentAttempt();
+            return;
+        }
+
+        if (task.platforms.size() == 1) {
+            completeTask(Result.failed(current, task.waybill, message, problem));
+            return;
+        }
+
+        int loginCount = 0;
+        String loggedInPlatform = null;
+        AttemptOutcome loggedInOutcome = null;
+        String unloggedPlatform = null;
+        String captchaPlatform = null;
+        for (Map.Entry<String, AttemptOutcome> entry : task.outcomes.entrySet()) {
+            WaybillResultParser.Problem p = entry.getValue().problem;
+            if (p == WaybillResultParser.Problem.LOGIN_REQUIRED) {
+                loginCount++;
+                unloggedPlatform = entry.getKey();
+            } else {
+                loggedInPlatform = entry.getKey();
+                loggedInOutcome = entry.getValue();
+                if (p == WaybillResultParser.Problem.CAPTCHA_REQUIRED) {
+                    captchaPlatform = entry.getKey();
+                }
+            }
+        }
+
+        if (loginCount == task.platforms.size()) {
+            AttemptOutcome tbOut = task.outcomes.get("taobao");
+            String tbDetail = tbOut != null ? tbOut.message : "";
+            completeTask(Result.failed("auto", task.waybill,
+                "淘宝和拼多多均提示需登录。" + (tbDetail.isEmpty() ? "" : tbDetail),
+                WaybillResultParser.Problem.LOGIN_REQUIRED));
+        } else if (captchaPlatform != null) {
+            completeTask(Result.failed(captchaPlatform, task.waybill,
+                platformName(captchaPlatform) + "需要完成安全验证，请到「完整页面」查看。",
+                WaybillResultParser.Problem.CAPTCHA_REQUIRED));
+        } else if (loggedInPlatform != null && unloggedPlatform != null) {
+            String note = (loggedInOutcome != null && !loggedInOutcome.message.isEmpty()
+                ? loggedInOutcome.message : (platformName(loggedInPlatform) + "暂未查到取件码。"))
+                + "（" + platformName(unloggedPlatform) + "未登录）";
+            completeTask(Result.failed(unloggedPlatform, task.waybill, note,
+                loggedInOutcome != null ? loggedInOutcome.problem : WaybillResultParser.Problem.NOT_FOUND));
+        } else {
+            completeTask(Result.failed("auto", task.waybill,
+                "淘宝和拼多多均暂未查到取件码（可能尚未到站，可稍后点重试）。",
+                WaybillResultParser.Problem.NOT_FOUND));
+        }
+    }
+
+    private void completeTask(Result result) {
         active = false;
         generation++;
         handler.removeCallbacks(tick);
-        Callback target = callback;
-        callback = null;
-        if (target != null) target.onFinished(result);
+        currentTask = null;
+        if (listener != null) listener.onFinished(result);
+        startNextTask();
     }
 
-    private String fillScript(String waybill) {
+    private String fillScript(String expectedPlatform, String waybill, int gen) {
+        String ep = JSONObject.quote(expectedPlatform);
         String w = JSONObject.quote(waybill);
+        String g = JSONObject.quote(String.valueOf(gen));
         return "(function(){try{"
-            + "var h=(location.hostname||'').toLowerCase(),u=location.href;"
+            + "var h=(location.hostname||'').toLowerCase(),u=location.href||'',ep=" + ep + ";"
+            + "if(!u||u==='about:blank')return JSON.stringify({stage:'blank',url:u});"
+            + "var isPddHost=h.indexOf('pinduoduo')>=0||h.indexOf('yangkeduo')>=0;"
+            + "var isTbHost=h.indexOf('taobao')>=0||h.indexOf('tmall')>=0||h.indexOf('cainiao')>=0||h.indexOf('alipay')>=0||h.indexOf('alibaba')>=0;"
+            + "if((ep==='pdd'&&!isPddHost)||(ep!=='pdd'&&!isTbHost))return JSON.stringify({stage:'stale',url:u});"
             + "if(/\\/login|login\\.|passport|signin/.test(u.toLowerCase()))return JSON.stringify({stage:'login',url:u});"
-            + "var pdd=h.indexOf('pinduoduo')>=0||h.indexOf('yangkeduo')>=0;"
-            + "var tb=h.indexOf('taobao')>=0||h.indexOf('tmall')>=0;"
-            + "var i=tb?document.getElementById('J-search'):document.getElementById('id111s');"
-            + "var b=tb?null:document.querySelector('.submit-btn');"
-            + "if(!i||(!tb&&!b))return JSON.stringify({stage:'missing',url:u,text:(document.body?document.body.innerText:'').slice(0,4000)});"
-            + "var w=" + w + ",st=i.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;"
-            + "var setter=Object.getOwnPropertyDescriptor(st,'value').set,root=document.documentElement;"
+            + "var tb=ep!=='pdd',pdd=ep==='pdd';"
+            + "function findInput(){"
+            + " var el=tb?document.getElementById('J-search'):document.getElementById('id111s');"
+            + " if(el)return el;"
+            + " var list=document.querySelectorAll('input[type=\"search\"],input[placeholder*=\"单号\"],input[placeholder*=\"运单\"],input[placeholder*=\"快递\"],textarea[placeholder*=\"单号\"],input:not([type=\"hidden\"]):not([type=\"checkbox\"]):not([type=\"radio\"]):not([type=\"button\"]):not([type=\"submit\"])');"
+            + " for(var k=0;k<list.length;k++){var r=list[k].getBoundingClientRect();if(r.width>30&&r.height>12)return list[k];}"
+            + " return list.length?list[0]:null;"
+            + "}"
+            + "function findButton(){"
+            + " if(tb){"
+            + "  var tbRow=document.querySelector('[class*=\"loading--\"]');"
+            + "  if(tbRow&&(tbRow.textContent||'').indexOf('搜索并添加')>=0)return tbRow;"
+            + "  var tbLbl=document.querySelector('[class*=\"loading-label--\"]');"
+            + "  if(tbLbl)return tbLbl.closest('[class*=\"loading--\"]')||tbLbl;"
+            + " }"
+            + " var btn=document.querySelector('.submit-btn,button[type=\"submit\"],[class*=\"submit-btn\"],[class*=\"search-btn\"],[class*=\"confirm-btn\"]');"
+            + " if(btn)return btn;"
+            + " var nodes=document.querySelectorAll('button,[role=\"button\"],a,div,span');"
+            + " for(var k=0;k<nodes.length;k++){var n=nodes[k];if(n.children&&n.children.length>2)continue;"
+            + "  var t=(n.textContent||'').replace(/\\s+/g,'');"
+            + "  if(/^(搜索并添加|查询|搜索|确定|确认|添加|提交|添加包裹|查快递)$/.test(t)){var r=n.getBoundingClientRect();if(r.width>24&&r.height>16)return n;}"
+            + " }return null;"
+            + "}"
+            + "var i=findInput(),b=findButton();"
+            + "var bodyText=(document.body?document.body.innerText:'').slice(0,20000);"
+            + "if(!i||(pdd&&!b))return JSON.stringify({stage:'missing',url:u,text:bodyText.slice(0,6000)});"
+            + "var w=" + w + ",gen=" + g + ",root=document.documentElement;"
+            + "if(root.getAttribute('data-hc-wq-gen')!==gen){root.setAttribute('data-hc-wq-gen',gen);root.setAttribute('data-hc-wq','');}"
+            + "var st=i.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;"
+            + "var desc=Object.getOwnPropertyDescriptor(st,'value'),setter=desc&&desc.set;"
             + "var s=root.getAttribute('data-hc-wq')||'';"
-            + "if(!s){setter.call(i,w);i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));root.setAttribute('data-hc-wq','filled');return JSON.stringify({stage:'filled',url:u,text:(document.body?document.body.innerText:'').slice(0,20000)});}"
-            + "if(s==='filled'){if((i.value||'').trim()!==w){setter.call(i,w);i.dispatchEvent(new Event('input',{bubbles:true}));return JSON.stringify({stage:'filled',url:u});}"
-            + "if(tb){i.focus();['keydown','keypress','keyup'].forEach(function(k){i.dispatchEvent(new KeyboardEvent(k,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true}));});}else if(b){b.click();}"
-            + "root.setAttribute('data-hc-wq','submitted');return JSON.stringify({stage:'submitted-just-now',url:u,text:(document.body?document.body.innerText:'').slice(0,20000)});}"
-            + "return JSON.stringify({stage:'poll',url:u,text:(document.body?document.body.innerText:'').slice(0,20000)});"
+            + "function setVal(val){if(setter)setter.call(i,val);else i.value=val;i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));}"
+            + "if(!s){i.focus();setVal(w);root.setAttribute('data-hc-wq','filled');return JSON.stringify({stage:'filled',url:u,text:bodyText});}"
+            + "if(s==='filled'){if((i.value||'').replace(/\\s+/g,'').toUpperCase()!==w){setVal(w);return JSON.stringify({stage:'filled',url:u});}"
+            + " if(tb){"
+            + "  var clicked=false;if(b){try{b.click();clicked=true;}catch(ig){}}"
+            + "  if(!clicked){i.focus();['keydown','keypress','keyup'].forEach(function(k){var ev=new KeyboardEvent(k,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true});i.dispatchEvent(ev);});}"
+            + "  if(i.form){try{i.form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));}catch(ig){}}"
+            + " }else if(b){b.click();}"
+            + " root.setAttribute('data-hc-wq','submitted');return JSON.stringify({stage:'submitted-just-now',url:u,text:bodyText});}"
+            + "return JSON.stringify({stage:'poll',url:u,text:bodyText});"
             + "}catch(e){return JSON.stringify({stage:'error',message:String(e||'')});}})()";
     }
 
-    private String pollScript() {
-        return "(function(){try{return JSON.stringify({url:location.href,text:(document.body?document.body.innerText:'').slice(0,20000)});}catch(e){return JSON.stringify({text:''});}})()";
+    private String pollScript(String expectedPlatform) {
+        String ep = JSONObject.quote(expectedPlatform);
+        return "(function(){try{"
+            + "var h=(location.hostname||'').toLowerCase(),u=location.href||'',ep=" + ep + ";"
+            + "var isPddHost=h.indexOf('pinduoduo')>=0||h.indexOf('yangkeduo')>=0;"
+            + "var isTbHost=h.indexOf('taobao')>=0||h.indexOf('tmall')>=0||h.indexOf('cainiao')>=0||h.indexOf('alipay')>=0||h.indexOf('alibaba')>=0;"
+            + "if((ep==='pdd'&&!isPddHost)||(ep!=='pdd'&&!isTbHost))return JSON.stringify({stage:'stale',url:u,extra:'',text:''});"
+            + "var extras=[];"
+            + "var codeSels='.package-code-value,[data-hc-code],[class*=\"loading-title-text--\"],[class*=\"pickup-code\"],[class*=\"pickupCode\"],[class*=\"pick-code\"],[class*=\"pickCode\"],[class*=\"take-code\"],[class*=\"takeCode\"]';"
+            + "var nodes=document.querySelectorAll(codeSels);"
+            + "for(var k=0;k<nodes.length&&k<12;k++){var t=(nodes[k].textContent||'').replace(/\\s+/g,' ').trim();if(t&&t.length<=24)extras.push('取件码 '+t);}"
+            + "var stNodes=document.querySelectorAll('[class*=\"package-desc--\"],.station-name');"
+            + "for(var s=0;s<stNodes.length&&s<6;s++){var st=(stNodes[s].textContent||'').replace(/\\s+/g,' ').trim();if(st&&st.length>=2&&st.length<=70&&st.indexOf('未添加包裹')<0)extras.push('驿站：'+st);}"
+            + "var infoNodes=document.querySelectorAll('[class*=\"package-info--\"]');"
+            + "for(var m=0;m<infoNodes.length&&m<6;m++){var inf=(infoNodes[m].textContent||'').replace(/\\s+/g,' ').trim();if(inf)extras.push(inf);}"
+            + "return JSON.stringify({stage:'poll',url:u,extra:extras.join('\\n'),text:(document.body?document.body.innerText:'').slice(0,20000)});"
+            + "}catch(e){return JSON.stringify({stage:'error',url:'',extra:'',text:''});}})()";
+    }
+
+    private byte[] loadPddAppBundle(String address) {
+        byte[] cached = pddAppBundleCache.get(address);
+        if (cached != null) return cached;
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(address).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(10000);
+            conn.setRequestProperty("Accept-Encoding", "gzip");
+            if (conn.getResponseCode() != 200) return null;
+            String type = conn.getContentType();
+            if (type == null || !(type.contains("javascript") || type.contains("ecmascript"))) return null;
+            InputStream raw = conn.getInputStream();
+            if ("gzip".equalsIgnoreCase(conn.getContentEncoding())) raw = new GZIPInputStream(raw);
+            try (InputStream in = raw; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                out.write(pddSameOriginScript.getBytes(StandardCharsets.UTF_8));
+                out.write('\n');
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    if (out.size() + n > 6 * 1024 * 1024) return null;
+                    out.write(buf, 0, n);
+                }
+                byte[] merged = out.toByteArray();
+                if (pddAppBundleCache.size() > 4) pddAppBundleCache.clear();
+                pddAppBundleCache.put(address, merged);
+                return merged;
+            }
+        } catch (IOException ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     void destroy() {
+        destroyed = true;
         active = false;
+        currentTask = null;
+        queue.clear();
         generation++;
         handler.removeCallbacks(tick);
-        callback = null;
-        if (web.getParent() != null) ((android.view.ViewGroup) web.getParent()).removeView(web);
+        if (web.getParent() != null) ((ViewGroup) web.getParent()).removeView(web);
+        web.onPause();
         web.stopLoading();
         web.setWebChromeClient(null);
         web.setWebViewClient(new WebViewClient());
