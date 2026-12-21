@@ -53,6 +53,8 @@ public final class CustomIdentityActivity extends Activity {
     private TextView subtitle;
     private final List<CustomCodeStore.Code> codes = new ArrayList<>();
     private final SimpleDateFormat dateFormat = new SimpleDateFormat("MM月dd日 HH:mm", Locale.CHINA);
+    private final java.util.concurrent.ExecutorService thumbExecutor = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private volatile boolean activityDestroyed;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -239,13 +241,23 @@ public final class CustomIdentityActivity extends Activity {
         thumbnail.setBackground(white);
         thumbnail.setClipToOutline(true);
         thumbnail.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        Bitmap preview = CustomCodeImages.decode(code.imageFile, dp(70), dp(70));
-        if (preview != null) {
-            thumbnail.setImageBitmap(preview);
-        } else {
-            thumbnail.setImageResource(R.drawable.ic_my_codes);
-            thumbnail.setColorFilter(AppTheme.muted(dark));
-        }
+        thumbnail.setImageResource(R.drawable.ic_my_codes);
+        thumbnail.setColorFilter(AppTheme.muted(dark));
+        thumbnail.setTag(code.id);
+        final int targetPx = dp(70);
+        thumbExecutor.execute(() -> {
+            if (activityDestroyed) return;
+            final Bitmap preview = CustomCodeImages.decode(code.imageFile, targetPx, targetPx);
+            if (preview == null) return;
+            runOnUiThread(() -> {
+                if (activityDestroyed || isFinishing() || isDestroyed() || !code.id.equals(thumbnail.getTag())) {
+                    preview.recycle();
+                    return;
+                }
+                thumbnail.clearColorFilter();
+                thumbnail.setImageBitmap(preview);
+            });
+        });
         card.addView(thumbnail, new LinearLayout.LayoutParams(dp(72), dp(72)));
 
         LinearLayout texts = new LinearLayout(this);
@@ -464,5 +476,11 @@ public final class CustomIdentityActivity extends Activity {
 
     private void toast(String message) {
         Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+    }
+
+    @Override protected void onDestroy() {
+        activityDestroyed = true;
+        thumbExecutor.shutdownNow();
+        super.onDestroy();
     }
 }

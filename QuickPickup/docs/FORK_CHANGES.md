@@ -112,6 +112,37 @@
   - `AppTheme` 新增柔和强调色、平台分色与浅底徽标 token；统一顶部按钮 34dp 高度与水波纹描边胶囊；四平台切换条升级为圆角卡片分段底座；包裹卡片加入左侧平台色条、分色来源徽标、等宽大号取件码、一键复制以及查询中/待查/空状态卡片；“添加包裹”弹窗支持 3 段平台选择与剪贴板智能粘贴。
 - 扩展 `tests/WaybillResultParserTest.java`，版本升至 `0.12.0-quick8`（versionCode 50），全量 Java 与 23 个 Node.js 回归测试及 Release 签名校验通过。
 
+## 1.8 双通道后台物流追踪、在途列表与到站自动流转（0.13.0-quick14）
+
+- **纯 Java 物流解析与状态机（`LogisticsParser.java` + `tests/LogisticsParserTest.java`）**：
+  - 过滤广告/领券促销行，支持顺丰/圆通/中通/申通/韵达/极兔/京东/邮政/EMS 等快递公司名提取与单号前缀兜底。
+  - 严格区分中转枢纽（转运中心/分拨中心/网点→`IN_TRANSIT`）、派送中（`DELIVERING`）、到达站点/快递柜/代收待取（`ARRIVED`，含“驿站代收/已签收待取”保护）与真正本人取走/签收（`PICKED_UP`）。
+  - 到达站点时复用 `WaybillResultParser` 提取可能内嵌的取件码与驿站/快递柜名称；识别顺丰等手机后4位校验提示。
+- **双通道后台物流查询器（`LogisticsQueryManager.java`）**：
+  - 复用不透明主界面后完整视口后台 WebView + FIFO 队列模型，空闲时 `about:blank` + `INVISIBLE` + `onPause()`，拦截所有非 `http/https` 协议及非目标域跳转。
+  - 通道 1 查询 `m.kuaidi100.com/app/query/?nu=...` 读取完整 `alllists` / DOM 节点并支持手机后4位校验；失败或遇人机校验时不绕过，自动回退至通道 2（淘宝/菜鸟 `school-search-ssr`）补充轨迹或已到站取件码。
+- **方案 A 界面布局与到站自动流转（`MainActivity.java` / `AppTheme.java`）**：
+  - 下半屏采用「待取包裹 / 在途物流」双标签分段胶囊 + 独立计数徽标；统一「＋ 添加」弹窗支持「追踪物流 · 自动转待取」与「直接查取件码」双模式，并支持备注与手机后4位选填。
+  - `TransitParcel` 持久化至 `SharedPreferences`（`transit_parcels`），在途卡片支持点击展开/收起完整垂直时间轴、复制单号、改备注、填后4位、单条/批量刷新与删除。
+  - 到站自动流转：`LogisticsParser.State.ARRIVED` 命中或官方待取列表同步到同单号时自动将包裹从「在途物流」移入「待取包裹」，无内嵌取件码时自动入队 `WaybillQueryManager` 补查取件码；直接查取件码命中 `IN_TRANSIT` 时自动转入「在途物流」追踪。
+- 版本升至 `0.13.0-quick14`（versionCode `56`），11 项 Java 单测与 23 项 Node.js 回归测试全部通过，v2/v3 签名与单 `INTERNET` 权限校验通过。
+
+## 1.9 淘宝首次登录卡加载根治与全量体检修复（0.13.1-quick15）
+
+- **淘宝登录加载链路修复**：
+  - `UrlPolicy` 新增 `hasTaobaoSessionCookie()` 与 `havana.` 登录域识别（并在 `UrlPolicyTest` 中新增用例）；`TaobaoLoginTheme` 同步放行 `https://havana.taobao.com`。
+  - `MainActivity.shouldInterceptRequest()` 仅在存在有效淘宝会话 Cookie 时才走 `servedDirectCombined`，避免首次安装/未登录用户卡在隐藏 `iframe`。
+  - `taobao.html` 在 `#identity-source` 命中 `recover() === 'login'` 或跨域 `SecurityError` 时发送 `__HANDYCODE_PHASE__:login` 主动触发回退。
+  - `MainActivity.revealTaobaoLoginFallback()` 宽限期满后无条件撤掉 `transitionPanel`，不再因非标准登录/风控形态把页面死盖至超时。
+  - 聚合视图下新增 `loginExpandPill`（「展开完整页面登录 ›」），避免 276dp 矮框裁切登录与滑块界面。
+- **全量体检问题一并修复**：
+  - `PddPage` 新增 `tabActive` 标志，修复非当前标签触发 `refreshDashboardParcels(false)` 后 4.5s 不再 `pausePage()` 的后台耗电问题。
+  - `WaybillQueryManager` 与 `LogisticsQueryManager` 新增 `pause()`/`resume()` 与剩余超时保存，随 `MainActivity.onPause()/onResume()` 同步启停；`onSaveInstanceState` 持久化 `activeDashboardTab`。
+  - `ManualQuery` 新增 `note` 字段并在 `transferArrivedParcelToPickup()` 与 `onWaybillQueryResult()` 间保留合并，不再丢失包裹备注。
+  - `LogisticsQueryManager` 去除 `; wv)` UA 标记并为顺丰后4位校验增加 DOM 输入框/按钮提交兜底。
+  - `CustomIdentityActivity` 改用单线程 `ExecutorService` 异步解码缩略图并在 `onDestroy()` 关闭；`SiteDataClearer` 补全旧版 WebView 退登子域；清理 `MainActivity` / `CainiaoPage` 残留的 `@@DASHBOARD_PARCELS@@` 替换死代码。
+- 版本升至 `0.13.1-quick15`（versionCode `57`），全量 11 项 Java 单测（含 55 项淘宝路由/会话用例）与 23 项 Node.js 回归测试全部通过。
+
 ## 2. 主界面与快捷入口
 
 修改 `MainActivity.java`：
@@ -123,7 +154,7 @@
 
 修改 `AndroidManifest.xml` / `strings.xml` / `xml/shortcuts.xml` / `drawable/ic_my_codes.xml` / `styles.xml`：
 
-- `applicationId` 仍为 `com.fairycrane.handycode`，当前版本为 `0.12.5-quick13`（55），应用名改为“取件快码”；
+- `applicationId` 仍为 `com.fairycrane.handycode`，当前版本为 `0.13.1-quick15`（57），应用名改为“取件快码”；
 - 注册两个 `exported=false` 的内部 Activity；
 - 静态快捷方式从 2 个补全为 5 个：菜鸟、淘宝、拼多多、京东、我的身份码；前四个仍复用 `MainActivity` 的 `provider` extra，我的身份码使用 `open_my_codes=1` 字符串 extra（避免 AAPT 对 shortcut `<extra android:valueType>` 的枚举校验问题）。
 

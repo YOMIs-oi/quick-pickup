@@ -54,6 +54,7 @@ public final class UrlPolicyTest {
                 "https://login.tmall.com/",
                 "https://aq.taobao.com/durex/validate",
                 "https://sec.taobao.com/query.htm",
+                "https://havana.taobao.com/login.htm",
                 "https://h5api.m.taobao.com/h5/mtop.test/1.0/_____tmd_____/punish"}) {
             checked++;
             if (!UrlPolicy.isTaobaoAuthUrl(authUrl))
@@ -64,6 +65,16 @@ public final class UrlPolicyTest {
             checked++;
             if (UrlPolicy.isTaobaoAuthUrl(nonAuth))
                 throw new AssertionError("Unexpected Taobao auth/verify match: " + nonAuth);
+        }
+        checked++;
+        if (UrlPolicy.hasTaobaoSessionCookie(null) || UrlPolicy.hasTaobaoSessionCookie("")
+                || UrlPolicy.hasTaobaoSessionCookie("cna=abc123; _m_h5_tk=xyz")) {
+            throw new AssertionError("Anonymous tracking cookies must not count as a Taobao login session.");
+        }
+        checked++;
+        if (!UrlPolicy.hasTaobaoSessionCookie("cna=abc; cookie2=123456; t=999")
+                || !UrlPolicy.hasTaobaoSessionCookie("unb=2200123456")) {
+            throw new AssertionError("Expected Taobao session cookies to be detected.");
         }
         System.out.println("PASS: " + checked + " Taobao navigation allowlist cases.");
     }

@@ -123,8 +123,8 @@ final class WaybillQueryManager {
     private final Runnable tick = this::runTick;
     private Task currentTask;
     private int generation;
-    private boolean active, pageStarted, submitted, destroyed;
-    private long startedAt, deadline, submittedAt;
+    private boolean active, pageStarted, submitted, paused, destroyed;
+    private long startedAt, deadline, submittedAt, remainingDeadlineMs;
     private String lastStage = "", lastUrl = "";
 
     WaybillQueryManager(Context context, FrameLayout host, Listener listener) {
@@ -336,10 +336,32 @@ final class WaybillQueryManager {
             ? "https://m.pinduoduo.net/mdkd/add-package"
             : UrlPolicy.TAOBAO_ADD_PACKAGE_ENTRY;
         web.setVisibility(View.VISIBLE);
-        web.onResume();
+        if (!paused) web.onResume();
         web.stopLoading();
         web.loadUrl(url);
-        handler.postDelayed(tick, 800L);
+        if (!paused) handler.postDelayed(tick, 800L);
+        else remainingDeadlineMs = SINGLE_PLATFORM_TIMEOUT_MS;
+    }
+
+    void pause() {
+        if (destroyed || paused) return;
+        paused = true;
+        handler.removeCallbacks(tick);
+        if (active) {
+            remainingDeadlineMs = Math.max(4000L, deadline - SystemClock.elapsedRealtime());
+            web.onPause();
+        }
+    }
+
+    void resume() {
+        if (destroyed || !paused) return;
+        paused = false;
+        if (active && currentTask != null) {
+            deadline = SystemClock.elapsedRealtime() + (remainingDeadlineMs > 0 ? remainingDeadlineMs : SINGLE_PLATFORM_TIMEOUT_MS);
+            web.onResume();
+            handler.removeCallbacks(tick);
+            handler.postDelayed(tick, 500L);
+        }
     }
 
     private static String normalizeWaybill(String value) {

@@ -139,12 +139,22 @@ public final class UrlPolicy {
         if (uri == null || !isAllowed(raw)) return false;
         String host = uri.getHost().toLowerCase(Locale.ROOT);
         if (host.startsWith("login.") || host.startsWith("passport.")
+                || host.startsWith("havana.")
                 || host.startsWith("aq.") || host.startsWith("sec.")) {
             return true;
         }
         String path = uri.getPath();
         return path != null && path.toLowerCase(Locale.ROOT)
             .matches(".*(?:^|/)(?:login|punish|verify|baxia)(?:[./_-].*)?");
+    }
+
+    /** Conservative check for whether a Taobao cookie header contains an authenticated session token. */
+    public static boolean hasTaobaoSessionCookie(String cookieHeader) {
+        if (cookieHeader == null || cookieHeader.isEmpty()) return false;
+        for (String name : new String[]{"cookie2", "unb", "sgcookie", "csg", "_nk_", "lgc"}) {
+            if (!extractCookieValue(cookieHeader, name).isEmpty()) return true;
+        }
+        return false;
     }
 
     private static URI httpsUri(String raw) {

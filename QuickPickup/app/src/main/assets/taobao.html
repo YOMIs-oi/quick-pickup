@@ -286,7 +286,12 @@ function project(state){
    officialPhoneManage=manage&&manage.closest('a[href]');
    phoneManage.hidden=!officialPhoneManage;
    var barcode=doc.querySelector('img[class*="width-origin--"],img[class*="width-rotate--"]');
-   if(!barcode||!barcode.complete||barcode.naturalWidth===0){HandyCodeOfficialIdentity.recover(doc,Date.now());return;}
+   if(!barcode||!barcode.complete||barcode.naturalWidth===0){
+    var status=HandyCodeOfficialIdentity.recover(doc,Date.now());
+    if(status==='login'&&!state.loginReported){state.loginReported=true;console.info('__HANDYCODE_PHASE__:login');}
+    return;
+   }
+   state.loginReported=false;
   }
   if(state.type==='parcels'&&!state.pendingSelected){
    var pending=textElement(doc,'待取件');
@@ -342,6 +347,10 @@ function project(state){
   state.signature=signature;
   state.controller.finish();
  }catch(error){
+  if(state.type==='identity'&&error&&error.name==='SecurityError'){
+   if(!state.loginReported){state.loginReported=true;console.info('__HANDYCODE_PHASE__:login');}
+   return;
+  }
   if(!state.mount.dataset.ready)state.mount.innerHTML='<div class="hc-loading">暂时无法整理官方内容，请刷新重试。</div>';
  }
 }

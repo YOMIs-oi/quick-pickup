@@ -40,8 +40,25 @@ public final class AppTheme {
 
     /** Soft tinted background pill matching the platform accent. */
     public static int sourceSoftBg(String sourceLabel, boolean dark) {
-        int base = sourceAccent(sourceLabel, dark);
+        return softTint(sourceAccent(sourceLabel, dark), dark);
+    }
+
+    /** Soft tinted background pill for any foreground accent color. */
+    public static int softTint(int accentColor, boolean dark) {
         int alpha = dark ? 0x26 : 0x16;
-        return (alpha << 24) | (base & 0x00ffffff);
+        return (alpha << 24) | (accentColor & 0x00ffffff);
+    }
+
+    /** State-harmonized accent color for in-transit logistics cards and badges. */
+    public static int transitAccent(LogisticsParser.State state, boolean dark) {
+        if (state == null) return muted(dark);
+        switch (state) {
+            case DELIVERING: return dark ? 0xffff8e6b : 0xffea580c;
+            case IN_TRANSIT: return dark ? 0xff60a5fa : 0xff2563eb;
+            case COLLECTED: return dark ? 0xff2dd4bf : 0xff0d9488;
+            case ARRIVED:
+            case PICKED_UP: return dark ? 0xff4ade80 : 0xff16a34a;
+            default: return muted(dark);
+        }
     }
 }

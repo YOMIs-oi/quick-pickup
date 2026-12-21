@@ -531,7 +531,6 @@ final class CainiaoPage extends FrameLayout {
             .replace("@@REFRESH_CONTROLLER@@", WebAssets.readText(assets, "refresh-controller.js"))
             .replace("@@OFFICIAL_IDENTITY@@", WebAssets.readText(assets, "official-identity.js"))
             .replace("@@PICKUP_MOTION@@", WebAssets.readText(assets, "pickup-motion.js"))
-            .replace("@@DASHBOARD_PARCELS@@", WebAssets.readText(assets, "dashboard-parcels.js"))
             .replace("@@IDENTITY_URL@@", android.text.TextUtils.htmlEncode(UrlPolicy.TAOBAO_ENTRY))
             .replace("@@ADD_PACKAGE_URL@@", android.text.TextUtils.htmlEncode(UrlPolicy.TAOBAO_ADD_PACKAGE_ENTRY))
             .replace("@@PARCELS_URL@@", android.text.TextUtils.htmlEncode(UrlPolicy.TAOBAO_PARCELS_ENTRY));

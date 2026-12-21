@@ -65,6 +65,7 @@ final class PddPage extends LinearLayout {
     private final Runnable authCookieWatch = this::checkAuthCookieComplete;
     private boolean projectionActive;
     private boolean prewarming;
+    private boolean tabActive;
     private Runnable onSettled;
     private boolean dark;
     private boolean dashboardMode = true;
@@ -223,7 +224,7 @@ final class PddPage extends LinearLayout {
             + "if(b){b.click();return true}return false})()", null);
         if (!activeTab) {
             postDelayed(() -> {
-                if (!destroyed && prewarming) pausePage();
+                if (!destroyed && !tabActive) pausePage();
             }, 4500L);
         }
     }
@@ -366,6 +367,7 @@ final class PddPage extends LinearLayout {
 
     void showPage() {
         if (destroyed || compatibilityScript == null) return;
+        tabActive = true;
         prewarming = false;
         cover.setAnimating(cover.getVisibility() == View.VISIBLE);
         setProjectionActive(true);
@@ -995,9 +997,10 @@ final class PddPage extends LinearLayout {
 
     // Stop rebuilding cards on tab switches, while retaining the live WebView
     // and its compositor for an immediate, populated swipe preview.
-    void idlePage() { prewarming = false; cover.setAnimating(false); setProjectionActive(false); }
+    void idlePage() { tabActive = false; prewarming = false; cover.setAnimating(false); setProjectionActive(false); }
     void pausePage() { idlePage(); stopAuthCookieWatch(); if (web != null) web.onPause(); }
     void resumePage(boolean active) {
+        tabActive = active;
         if (active) prewarming = false;
         cover.setAnimating(active && cover.getVisibility() == View.VISIBLE);
         if (web != null) {

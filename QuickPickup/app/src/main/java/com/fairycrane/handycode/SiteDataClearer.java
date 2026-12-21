@@ -133,11 +133,13 @@ public final class SiteDataClearer {
         } else if ("cainiao.com".equals(s)) {
             hosts.addAll(Arrays.asList("page.cainiao.com", "guoguo.cainiao.com", "h5.cainiao.com"));
         } else if ("tmall.com".equals(s)) {
-            hosts.addAll(Arrays.asList("pages.tmall.com", "h5api.m.tmall.com"));
+            hosts.addAll(Arrays.asList("login.tmall.com", "pages.tmall.com", "h5api.m.tmall.com"));
+        } else if ("alibaba.com".equals(s)) {
+            hosts.addAll(Arrays.asList("login.alibaba.com", "passport.alibaba.com"));
         } else if ("alipay.com".equals(s)) {
             hosts.addAll(Arrays.asList("auth.alipay.com", "my.alipay.com"));
         } else if ("pinduoduo.net".equals(s)) {
-            hosts.addAll(Arrays.asList("mobile.pinduoduo.net", "api.pinduoduo.net"));
+            hosts.addAll(Arrays.asList("mobile.pinduoduo.net", "api.pinduoduo.net", "yangkeduo.com", "m.yangkeduo.com"));
         } else if ("jd.com".equals(s)) {
             hosts.addAll(Arrays.asList(
                 "plogin.m.jd.com", "wq.jd.com", "wqs.jd.com", "api.m.jd.com",
