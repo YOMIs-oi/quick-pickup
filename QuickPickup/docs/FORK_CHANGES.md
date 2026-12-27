@@ -143,6 +143,43 @@
   - `CustomIdentityActivity` 改用单线程 `ExecutorService` 异步解码缩略图并在 `onDestroy()` 关闭；`SiteDataClearer` 补全旧版 WebView 退登子域；清理 `MainActivity` / `CainiaoPage` 残留的 `@@DASHBOARD_PARCELS@@` 替换死代码。
 - 版本升至 `0.13.1-quick15`（versionCode `57`），全量 11 项 Java 单测（含 55 项淘宝路由/会话用例）与 23 项 Node.js 回归测试全部通过。
 
+## 1.10 并发极速查物流、查取件码提速与京东同步根治（0.14.0-quick16）
+
+- **在途物流查询引擎重构（`LogisticsQueryManager.java` / `LogisticsParser.java`）**：
+  - 新增 Stage 0 并发 HTTPS 直查通道（3 并发线程池）：通过 `autoComNum` 解析最多 4 个候选 `comCode`（附加单号前缀映射 `guessComCodeByPrefix`），直查 `m.kuaidi100.com/query` JSON 接口，单条延迟从 5–30s 降至 ~0.3–0.8s，且纯数字单号自动轮试多个候选快递，显著提升命中率；仅在限流/异常或需官方补充时回退禁用图片的 WebView / 淘宝通道。
+  - `LogisticsParser.filterNodes()` 过滤“查无结果 / 暂无物流信息 / 参数异常”等占位文案，避免结合 `state=3` 被误判为 `PICKED_UP`。
+- **后台取件码查询优化（`WaybillQueryManager.java` / `WaybillResultParser.java`）**：
+  - 后台 WebView 启用 `setBlockNetworkImage(true)` / `setLoadsImagesAutomatically(false)`；`auto` 模式按本地 Cookie 自动跳过未登录平台；为拼多多 `_app-*.js` 增加磁盘缓存；缩短轮询节奏并在淘宝页等待 `[class*="loading--"]` 挂载后再触发提交。
+- **京东包裹同步修复（`JdPage.java` / `JdIdentityCard.java` / `jd-orders.js` / `MainActivity.java`）**：
+  - 修复 `JdPage.refreshFromDashboard(false)` 未调 `schedule()` 导致后台刷新直接超时的问题；修复 `identityChanged()` 仅在 `loginVisible` 时才 `reload()` 的漏同步问题；开启京东子域第三方 Cookie；新增 `onOrdersChanged` 实时推送仪表盘。
+  - `jd-orders.js` 支持 JSONP、`data/result.orderList`、`orderInfoList`、`waybillCode` 提取（用于跨平台 `waybill:` 去重）、扩展驿站/丰巢到站匹配及 SPA 卡片 DOM 兜底。
+- **交互细节完善（`MainActivity.java`）**：
+  - 暂未查到取件码的卡片新增一键「查物流」入口；京东“网页端暂无取件码”卡片可点击直达京东页；在途列表新增「清理已签收记录」一键清理。
+- 版本升至 `0.14.0-quick16`（versionCode `58`），11 项 Java 单测与 23 项 Node.js 回归测试全部通过。
+
+## 1.11 边界与并发缺陷补齐（0.14.1-quick17）
+
+- `LogisticsQueryManager` 将 `httpInFlight`/`cancelledWaybills` 升级为单调递增 `httpSeq` + `activeHttpTokens`，彻底消除同一单号快速“取消→重查”时的并发竞态。
+- `jd-orders.js` 的 `domOrders()` 新增 DOM 容器去重与 `dom_` key 归一，并在 `tests/jd-orders.test.mjs` 新增回归断言。
+- `MainActivity.onWaybillQueryResult()` 在手动查出取件码时自动退役「在途物流」同单号记录，查出已签收时同步更新状态；`canUseTaobaoFallback()` 结合 `hasTaobaoSessionCookie()`，避免冷启动漏掉淘宝补充通道；`logoutListener` 改为按退出平台精准移除 `parcelSnapshots`。
+- 版本升至 `0.14.1-quick17`（versionCode `59`），11 项 Java 单测与 23 项 Node.js 回归测试全部通过。
+
+## 1.12 全量体验升级与桌面小组件（0.15.0-quick18）
+
+- **新增零依赖下拉刷新容器（`PullRefreshScrollView.java`）**：仅在 `scrollY == 0` 且纵向主导下拉时生效，橡皮筋阻尼并在松手超过阈值后触发 `refreshAllParcels()`，不干扰内部水平滑动与翻页。
+- **新增浅/深色自适应桌面小组件（`PickupWidgetProvider.java` + `res/layout/widget_pickup.xml` + `res/xml/pickup_widget_info.xml` + `values/widget_colors.xml` / `values-night/widget_colors.xml`）**：零新增权限，缓存变更才推送更新，支持显示待取总数与前 3 条取件码。
+- **在途物流增强（`LogisticsParser.java` / `LogisticsQueryManager.java` / `MainActivity.java`）**：新增 `COMMON_COURIERS`、`courierNameForCode()`、`stateSortOrder()`、`formatRelativeTime()`（均已补齐单测）；支持 `forcedComCode` 手动换快递定向重查、派送中置顶/已签收沉底自动排序、15 分钟冷却静默自动刷新、展开卡片水平可滚动作条（含一键「查取件码」）。
+- **待取体验增强（`MainActivity.java`）**：打开添加弹窗自动感应剪贴板单号并展示轻提示胶囊；待取包裹 ≥ 2 件自动按驿站分组；新增 `showBigPickupCodeDialog()` 大字出示弹窗（直接在弹窗独立窗口提亮保常亮，不与主窗口 `scanWatch` 冲突）。
+- **内存优化（`ThemeTransition.java`）**：`clearFrame()` 与 `PixelCopy` 取消/失败分支显式回收截屏 `Bitmap`。
+- 版本升至 `0.15.0-quick18`（versionCode `60`），11 项 Java 单测与 23 项 Node.js 回归测试全部通过。
+
+## 1.13 查包裹全链路提速（0.15.1-quick19）
+
+- `WaybillQueryManager.java`：新增 `prewarm()` / `clearPrewarm()` 在添加弹窗打开期间预加载官方查件页，`startCurrentAttempt()` 直接复用干净预热页（60ms 首检）；新增 `onPageCommitVisible` (120ms) / `onPageFinished` (80ms) 即刻唤醒轮询；淘宝查件脚本填单后 70ms 页内自动点击提交（`submitted-auto`），缩短轮询间隔至 180～240ms、单平台超时至 12s，`pause()` 自动释放未消费的预热页。
+- `LogisticsQueryManager.java`：并发线程池扩至 5 路；对已指定快递或可由单号前缀唯一识别的快递启用 0ms 直查 `m.kuaidi100.com/query` Fast-Path，仅未命中时调用同域 `m.kuaidi100.com/apicenter/kdquerytools.do?method=autoComNum` 复用 TLS 长连接；`httpGet` 转发并回写 `CookieManager` Cookie，收紧连接/读取超时至 3.5s/4.5s；WebView 兜底接入 `onPageCommitVisible` / `onPageFinished` 唤醒、70ms 页内自动提交及 10s 超时。
+- `WaybillResultParser.java`：将未到站/已签收/手机核验快速识别窗口从 1.2s 收紧至 0.9s，无结果快速失败窗口从 1.6s 收紧至 1.2s。
+- `MainActivity.java`：在 `showAddWaybillDialog()` 接入预热与关闭释放、登出清理预热；缩短标签错峰预热与手动刷新后的首次轮询延迟。版本升至 `0.15.1-quick19`（61）。
+
 ## 2. 主界面与快捷入口
 
 修改 `MainActivity.java`：
@@ -154,7 +191,7 @@
 
 修改 `AndroidManifest.xml` / `strings.xml` / `xml/shortcuts.xml` / `drawable/ic_my_codes.xml` / `styles.xml`：
 
-- `applicationId` 仍为 `com.fairycrane.handycode`，当前版本为 `0.13.1-quick15`（57），应用名改为“取件快码”；
+- `applicationId` 仍为 `com.fairycrane.handycode`，当前版本为 `0.15.1-quick19`（61），应用名改为“取件快码”；
 - 注册两个 `exported=false` 的内部 Activity；
 - 静态快捷方式从 2 个补全为 5 个：菜鸟、淘宝、拼多多、京东、我的身份码；前四个仍复用 `MainActivity` 的 `provider` extra，我的身份码使用 `open_my_codes=1` 字符串 extra（避免 AAPT 对 shortcut `<extra android:valueType>` 的枚举校验问题）。
 

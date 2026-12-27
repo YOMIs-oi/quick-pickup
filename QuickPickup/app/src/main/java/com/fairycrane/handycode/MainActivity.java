@@ -139,12 +139,12 @@ public final class MainActivity extends Activity {
     private FrameLayout identityFrame;
     private LinearLayout identityBadge;
     private ImageView identityBadgeIcon;
-    private TextView identityBadgeLabel, brandTitle, fullPageToggle, dashboardSummary, dashboardRefresh, dashboardAdd, loginExpandPill;
+    private TextView identityBadgeLabel, brandTitle, fullPageToggle, dashboardSummary, dashboardRefresh, dashboardAdd, loginExpandPill, pullRefreshHint;
     private LinearLayout segTabContainer, segPickupBtn, segTransitBtn;
     private TextView segPickupLabel, segPickupBadge, segTransitLabel, segTransitBadge;
     private FrameLayout dashboardSwitchDock;
     private LinearLayout dashboardSwitchRow, dashboardPanel, parcelList;
-    private ScrollView parcelScroll;
+    private PullRefreshScrollView parcelScroll;
     private final LinearLayout[] platformTabItems = new LinearLayout[PAGE_COUNT];
     private final ImageView[] platformTabIcons = new ImageView[PAGE_COUNT];
     private final TextView[] platformTabLabels = new TextView[PAGE_COUNT];
@@ -169,6 +169,9 @@ public final class MainActivity extends Activity {
     private final java.util.Set<String> expandedTransitWaybills = new java.util.HashSet<>();
     private static final String KEY_MANUAL_QUERIES = "manual_queries";
     private static final String KEY_TRANSIT_PARCELS = "transit_parcels";
+    private static final String KEY_LAST_TRANSIT_AUTO_REFRESH = "last_transit_auto_refresh";
+    private static final long TRANSIT_AUTO_REFRESH_COOLDOWN_MS = 15L * 60L * 1000L;
+    private long lastTransitAutoRefreshAt;
     private final boolean[] signedIn = new boolean[PAGE_COUNT];
     private SwitchMotion switchMotion;
     private android.animation.ValueAnimator switchAnimation;
@@ -186,7 +189,7 @@ public final class MainActivity extends Activity {
     private boolean popupInlineWorkflow;
     private long lastBlockedNotice = 0;
     private volatile boolean taobaoForceRawEntry, servedDirectCombined;
-    private static final long PREWARM_FALLBACK_DELAY_MS = 2000L, PREWARM_STAGGER_MS = 450L;
+    private static final long PREWARM_FALLBACK_DELAY_MS = 1200L, PREWARM_STAGGER_MS = 250L;
     private final Handler prewarmHandler = new Handler(Looper.getMainLooper());
     private boolean prewarmArmed;
     private final Runnable prewarmNextRunnable = this::prewarmNextTab;
@@ -227,7 +230,10 @@ public final class MainActivity extends Activity {
             }
             prewarmArmed = false;
             prewarmHandler.removeCallbacks(prewarmNextRunnable);
-            parcelSnapshots.clear();
+            if (waybillQueryManager != null) waybillQueryManager.clearPrewarm();
+            if (page == TAB_PDD) parcelSnapshots.remove("拼多多");
+            else if (page == TAB_JD) parcelSnapshots.remove("京东");
+            else parcelSnapshots.remove("菜鸟 · 淘宝");
             parcelListSignature = "";
             renderParcelList();
             stopShimmer();
@@ -793,6 +799,12 @@ public final class MainActivity extends Activity {
         viewport.addView(pinduoduoFrame, new FrameLayout.LayoutParams(-1, -1));
         jdPage = new JdPage(this, value -> setSignedIn(TAB_JD, value), () -> logoutPage(TAB_JD));
         jdPage.setOnSettled(() -> onTabSettled(TAB_JD));
+        jdPage.setOnOrdersChanged(() -> {
+            if (jdPage != null && !isFinishing() && !isDestroyed()) {
+                JSONArray rows = jdPage.dashboardParcels();
+                if (rows != null) submitParcelArray("京东", rows);
+            }
+        });
         viewport.addView(jdPage, new FrameLayout.LayoutParams(-1, -1));
         cainiaoPage = new CainiaoPage(this, () -> openPlatformLogin(TAB_TAOBAO), () -> setSignedIn(TAB_TAOBAO, false));
         cainiaoPage.setOnSettled(() -> onTabSettled(TAB_CAINIAO));
@@ -841,6 +853,8 @@ public final class MainActivity extends Activity {
         });
         loadManualQueries();
         loadTransitParcels();
+        lastTransitAutoRefreshAt = getSharedPreferences(PREF_UI, MODE_PRIVATE)
+            .getLong(KEY_LAST_TRANSIT_AUTO_REFRESH, 0L);
         waybillQueryManager = new WaybillQueryManager(this, activityContainer, new WaybillQueryManager.Listener() {
             @Override public void onProgress(String waybill, String platform, String statusText) {
                 onWaybillQueryProgress(waybill, platform, statusText);
@@ -1039,15 +1053,50 @@ public final class MainActivity extends Activity {
 
         updateDashboardTabStyles(dark);
 
-        parcelScroll = new ScrollView(this);
+        FrameLayout parcelScrollHost = new FrameLayout(this);
+        pullRefreshHint = label("下拉刷新", 11, AppTheme.muted(dark), true);
+        pullRefreshHint.setGravity(Gravity.CENTER);
+        pullRefreshHint.setPadding(dp(12), dp(6), dp(12), dp(6));
+        pullRefreshHint.setAlpha(0f);
+        pullRefreshHint.setVisibility(View.GONE);
+        FrameLayout.LayoutParams hintLp = new FrameLayout.LayoutParams(-2, -2);
+        hintLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        hintLp.topMargin = dp(6);
+        parcelScrollHost.addView(pullRefreshHint, hintLp);
+
+        parcelScroll = new PullRefreshScrollView(this);
         parcelScroll.setFillViewport(true);
         parcelScroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
         parcelScroll.setVerticalScrollBarEnabled(true);
+        parcelScroll.setPullListener(new PullRefreshScrollView.Listener() {
+            @Override public void onPull(float progress, boolean ready) {
+                if (pullRefreshHint == null) return;
+                if (progress <= 0.02f) {
+                    pullRefreshHint.setVisibility(View.GONE);
+                    pullRefreshHint.setAlpha(0f);
+                    return;
+                }
+                pullRefreshHint.setVisibility(View.VISIBLE);
+                pullRefreshHint.setAlpha(Math.min(1f, progress * 1.25f));
+                pullRefreshHint.setText(ready ? "↑ 松手立即刷新" : "↓ 下拉刷新列表");
+                pullRefreshHint.setTextColor(ready ? AppTheme.accentText(isDark()) : AppTheme.muted(isDark()));
+            }
+            @Override public void onRelease(boolean triggered) {
+                if (pullRefreshHint != null) {
+                    pullRefreshHint.setVisibility(View.GONE);
+                    pullRefreshHint.setAlpha(0f);
+                }
+                if (triggered && !manualRefreshing) {
+                    refreshAllParcels();
+                }
+            }
+        });
         parcelList = new LinearLayout(this);
         parcelList.setOrientation(LinearLayout.VERTICAL);
         parcelList.setPadding(dp(12), dp(2), dp(12), dp(18));
         parcelScroll.addView(parcelList, new ScrollView.LayoutParams(-1, -2));
-        dashboardPanel.addView(parcelScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        parcelScrollHost.addView(parcelScroll, new FrameLayout.LayoutParams(-1, -1));
+        dashboardPanel.addView(parcelScrollHost, new LinearLayout.LayoutParams(-1, 0, 1f));
     }
 
     private void selectDashboardTab(int tab) {
@@ -1057,6 +1106,9 @@ public final class MainActivity extends Activity {
         parcelListSignature = "";
         renderParcelList();
         if (parcelScroll != null) parcelScroll.post(() -> parcelScroll.scrollTo(0, 0));
+        if (tab == DASH_TAB_TRANSIT) {
+            maybeAutoRefreshTransit();
+        }
     }
 
     private void updateDashboardTabStyles(boolean dark) {
@@ -1412,7 +1464,7 @@ public final class MainActivity extends Activity {
             dashboardRefresh.setEnabled(false);
         }
         parcelHandler.removeCallbacks(refreshIndicatorReset);
-        parcelHandler.postDelayed(refreshIndicatorReset, 1800L);
+        parcelHandler.postDelayed(refreshIndicatorReset, 1100L);
 
         if (browser == null && !cainiaoPage.isLoginRequired()) {
             ensureBrowser();
@@ -1450,14 +1502,19 @@ public final class MainActivity extends Activity {
                 if (tp.querying || tp.state == LogisticsParser.State.PICKED_UP) continue;
                 if (tp.needsPhoneTail && tp.phone4.length() != 4) continue;
                 tp.querying = true;
-                tp.statusMessage = transitQueued == 0 ? "正在后台刷新物流轨迹…" : "排队等待刷新物流…";
-                logisticsQueryManager.enqueue(tp.waybill, tp.phone4, signedIn[TAB_TAOBAO]);
+                tp.statusMessage = transitQueued < 5 ? "正在高速刷新物流轨迹…" : "排队等待刷新物流…";
+                logisticsQueryManager.enqueue(tp.waybill, tp.phone4, tp.comCode, canUseTaobaoFallback());
                 transitQueued++;
                 queuedAny = true;
             }
-            if (transitQueued > 0 && activeDashboardTab == DASH_TAB_TRANSIT) {
-                android.widget.Toast.makeText(this,
-                    "正在后台刷新 " + transitQueued + " 个在途包裹…", android.widget.Toast.LENGTH_SHORT).show();
+            if (transitQueued > 0) {
+                lastTransitAutoRefreshAt = System.currentTimeMillis();
+                getSharedPreferences(PREF_UI, MODE_PRIVATE).edit()
+                    .putLong(KEY_LAST_TRANSIT_AUTO_REFRESH, lastTransitAutoRefreshAt).apply();
+                if (activeDashboardTab == DASH_TAB_TRANSIT) {
+                    android.widget.Toast.makeText(this,
+                        "正在后台刷新 " + transitQueued + " 个在途包裹…", android.widget.Toast.LENGTH_SHORT).show();
+                }
             }
         }
 
@@ -1466,7 +1523,7 @@ public final class MainActivity extends Activity {
             renderParcelList();
         }
         parcelHandler.removeCallbacks(parcelPoll);
-        if (parcelPolling) parcelHandler.postDelayed(parcelPoll, 650L);
+        if (parcelPolling) parcelHandler.postDelayed(parcelPoll, 300L);
     }
 
     private boolean preferPddFirst() {
@@ -1600,6 +1657,7 @@ public final class MainActivity extends Activity {
         // Mode 0 = track logistics (auto-transfer on arrival), Mode 1 = direct pickup code query
         final int[] mode = {activeDashboardTab == DASH_TAB_TRANSIT ? 0 : 1};
         final String[] platform = {"auto"};
+        final boolean[] submittedPickup = {false};
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -1668,7 +1726,13 @@ public final class MainActivity extends Activity {
             tab.setGravity(Gravity.CENTER);
             tab.setSingleLine(true);
             tab.setClickable(true);
-            tab.setOnClickListener(v -> { platform[0] = value; updateTabs.run(); });
+            tab.setOnClickListener(v -> {
+                platform[0] = value;
+                updateTabs.run();
+                if (mode[0] == 1 && waybillQueryManager != null) {
+                    waybillQueryManager.prewarm(platform[0], preferPddFirst());
+                }
+            });
             platformTabs[i] = tab;
             tabs.addView(tab, new LinearLayout.LayoutParams(0, -1, 1f));
         }
@@ -1707,6 +1771,19 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams pasteLp = new LinearLayout.LayoutParams(-2, dp(32));
         pasteLp.setMarginStart(dp(6));
         inputRow.addView(pasteBtn, pasteLp);
+
+        // Non-intrusive clipboard auto-detect pill
+        int transitBlueHint = AppTheme.transitAccent(LogisticsParser.State.IN_TRANSIT, dark);
+        TextView clipSuggestPill = label("", 11, transitBlueHint, true);
+        clipSuggestPill.setSingleLine(true);
+        clipSuggestPill.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        clipSuggestPill.setGravity(Gravity.CENTER_VERTICAL);
+        clipSuggestPill.setPadding(dp(12), dp(6), dp(12), dp(6));
+        clipSuggestPill.setBackground(ripplePill(AppTheme.softTint(transitBlueHint, dark), AppTheme.border(dark), 12, dark));
+        clipSuggestPill.setVisibility(View.GONE);
+        LinearLayout.LayoutParams clipLp = new LinearLayout.LayoutParams(-1, -2);
+        clipLp.topMargin = dp(8);
+        content.addView(clipSuggestPill, clipLp);
 
         // Optional extra row (shown in logistics mode): note + phone last 4 digits
         LinearLayout extraRow = new LinearLayout(this);
@@ -1804,6 +1881,9 @@ public final class MainActivity extends Activity {
                 ? "提示：无需登录即可查在途物流；顺丰等需校验尾号的单号可填写收件人手机后4位。"
                 : "提示：自动识别会优先用已登录的淘宝/菜鸟或拼多多后台查件；未到站包裹将自动转入在途追踪。");
             confirm.setText(transitMode ? "后台查物流并追踪" : "后台查询取件码");
+            if (!transitMode && waybillQueryManager != null) {
+                waybillQueryManager.prewarm(platform[0], preferPddFirst());
+            }
         };
         modeTransitTab.setOnClickListener(v -> { mode[0] = 0; updateModeUi.run(); });
         modePickupTab.setOnClickListener(v -> { mode[0] = 1; updateModeUi.run(); });
@@ -1828,8 +1908,12 @@ public final class MainActivity extends Activity {
                 return;
             }
             error.setVisibility(View.GONE);
+            clipSuggestPill.setVisibility(View.GONE);
             input.setText(extracted);
             input.setSelection(extracted.length());
+            if (extracted.startsWith("SF") && phone4Input.getText().toString().trim().isEmpty()) {
+                phone4Input.setHint("顺丰需填后4位");
+            }
         });
 
         Runnable submitAction = () -> {
@@ -1858,6 +1942,7 @@ public final class MainActivity extends Activity {
                 error.setVisibility(View.VISIBLE);
                 return;
             }
+            if (mode[0] != 0) submittedPickup[0] = true;
             dialog.dismiss();
             if (mode[0] == 0) {
                 startBackgroundLogisticsQuery(waybill, noteText, phone4Text);
@@ -1866,6 +1951,12 @@ public final class MainActivity extends Activity {
                 startBackgroundWaybillQuery(platform[0], waybill);
             }
         };
+
+        dialog.setOnDismissListener(d -> {
+            if (!submittedPickup[0] && waybillQueryManager != null) {
+                waybillQueryManager.clearPrewarm();
+            }
+        });
 
         cancel.setOnClickListener(v -> dialog.dismiss());
         confirm.setOnClickListener(v -> submitAction.run());
@@ -1877,6 +1968,28 @@ public final class MainActivity extends Activity {
             }
             return false;
         });
+
+        dialog.setOnShowListener(d -> content.post(() -> {
+            if (!dialog.isShowing() || !input.getText().toString().trim().isEmpty()) return;
+            try {
+                android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (cm == null || !cm.hasPrimaryClip() || cm.getPrimaryClip() == null || cm.getPrimaryClip().getItemCount() == 0) return;
+                CharSequence raw = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+                String detected = WaybillResultParser.extractWaybill(raw == null ? "" : raw.toString());
+                if (detected.isEmpty()) return;
+                clipSuggestPill.setText("检测到剪贴板单号 " + detected + " · 点此填入");
+                clipSuggestPill.setVisibility(View.VISIBLE);
+                clipSuggestPill.setOnClickListener(v -> {
+                    error.setVisibility(View.GONE);
+                    input.setText(detected);
+                    input.setSelection(detected.length());
+                    clipSuggestPill.setVisibility(View.GONE);
+                    if (detected.startsWith("SF") && phone4Input.getText().toString().trim().isEmpty()) {
+                        phone4Input.setHint("顺丰需填后4位");
+                    }
+                });
+            } catch (RuntimeException ignored) {}
+        }));
 
         dialog.show();
         if (dialog.getWindow() != null) {
@@ -1932,6 +2045,14 @@ public final class MainActivity extends Activity {
                 ? (item.note + " · " + baseDetail) : baseDetail;
             item.status = ManualQuery.STATUS_FOUND;
             item.statusMessage = "";
+            // Retire matching in-transit entry so the parcel never duplicates across tabs
+            TransitParcel tracked = findTransitParcel(result.waybill);
+            if (tracked != null) {
+                if (logisticsQueryManager != null) logisticsQueryManager.cancel(tracked.waybill);
+                transitParcels.remove(tracked);
+                expandedTransitWaybills.remove(tracked.waybill);
+                saveTransitParcels();
+            }
             saveManualQueries();
             parcelListSignature = "";
             renderParcelList();
@@ -1953,6 +2074,14 @@ public final class MainActivity extends Activity {
         } else if (result.problem == WaybillResultParser.Problem.ALREADY_PICKED_UP) {
             item.code = "";
             item.status = ManualQuery.STATUS_PICKED_UP;
+            TransitParcel tracked = findTransitParcel(result.waybill);
+            if (tracked != null) {
+                if (logisticsQueryManager != null) logisticsQueryManager.cancel(tracked.waybill);
+                tracked.querying = false;
+                tracked.state = LogisticsParser.State.PICKED_UP;
+                tracked.statusMessage = "";
+                saveTransitParcels();
+            }
         } else if (result.problem == WaybillResultParser.Problem.IN_TRANSIT) {
             // Parcel is not yet at a pickup station: auto-move into "在途物流" and query live trajectory!
             manualQueries.remove(item);
@@ -2023,6 +2152,7 @@ public final class MainActivity extends Activity {
                     row.optString("courier", ""),
                     row.optString("note", ""),
                     row.optString("phone4", ""));
+                tp.comCode = row.optString("comCode", "");
                 tp.state = parseTransitState(row.optString("state", "UNKNOWN"));
                 tp.needsPhoneTail = row.optBoolean("needsPhoneTail", false);
                 tp.statusMessage = row.optString("statusMessage", "");
@@ -2052,6 +2182,7 @@ public final class MainActivity extends Activity {
                 row.put("courier", tp.courier);
                 row.put("note", tp.note);
                 row.put("phone4", tp.phone4);
+                row.put("comCode", tp.comCode);
                 row.put("state", tp.state.name());
                 row.put("needsPhoneTail", tp.needsPhoneTail);
                 row.put("statusMessage", tp.statusMessage);
@@ -2113,17 +2244,92 @@ public final class MainActivity extends Activity {
         parcelListSignature = "";
         renderParcelList();
         if (parcelScroll != null) parcelScroll.post(() -> parcelScroll.smoothScrollTo(0, 0));
-        logisticsQueryManager.enqueue(cleanWaybill, tp.phone4, signedIn[TAB_TAOBAO]);
+        logisticsQueryManager.enqueue(cleanWaybill, tp.phone4, tp.comCode, canUseTaobaoFallback());
+    }
+
+    private void maybeAutoRefreshTransit() {
+        if (logisticsQueryManager == null || transitParcels.isEmpty()) return;
+        long now = System.currentTimeMillis();
+        if (now - lastTransitAutoRefreshAt < TRANSIT_AUTO_REFRESH_COOLDOWN_MS) return;
+        int queued = 0;
+        for (TransitParcel tp : transitParcels) {
+            if (tp.querying || tp.state == LogisticsParser.State.PICKED_UP) continue;
+            if (tp.needsPhoneTail && tp.phone4.length() != 4) continue;
+            tp.querying = true;
+            tp.statusMessage = "正在静默刷新最新物流…";
+            logisticsQueryManager.enqueue(tp.waybill, tp.phone4, tp.comCode, canUseTaobaoFallback());
+            queued++;
+        }
+        if (queued > 0) {
+            lastTransitAutoRefreshAt = now;
+            getSharedPreferences(PREF_UI, MODE_PRIVATE).edit()
+                .putLong(KEY_LAST_TRANSIT_AUTO_REFRESH, lastTransitAutoRefreshAt).apply();
+            parcelListSignature = "";
+            renderParcelList();
+        }
+    }
+
+    private void sortTransitParcels() {
+        if (transitParcels.size() <= 1) return;
+        java.util.Collections.sort(transitParcels, (a, b) -> {
+            int pa = LogisticsParser.stateSortOrder(a.state, a.querying);
+            int pb = LogisticsParser.stateSortOrder(b.state, b.querying);
+            if (pa != pb) return Integer.compare(pa, pb);
+            return Long.compare(b.updatedAt, a.updatedAt);
+        });
+    }
+
+    private boolean canUseTaobaoFallback() {
+        return signedIn[TAB_TAOBAO] || hasTaobaoSessionCookie();
     }
 
     private void refreshSingleTransitParcel(TransitParcel tp) {
         if (logisticsQueryManager == null || tp == null) return;
         tp.querying = true;
         tp.needsPhoneTail = false;
-        tp.statusMessage = "正在后台刷新物流轨迹…";
+        tp.statusMessage = "正在高速刷新物流轨迹…";
         parcelListSignature = "";
         renderParcelList();
-        logisticsQueryManager.enqueue(tp.waybill, tp.phone4, signedIn[TAB_TAOBAO]);
+        logisticsQueryManager.enqueue(tp.waybill, tp.phone4, tp.comCode, canUseTaobaoFallback());
+    }
+
+    private void showChangeCourierDialog(TransitParcel tp) {
+        if (isFinishing() || isDestroyed() || tp == null) return;
+        String[][] catalog = LogisticsParser.COMMON_COURIERS;
+        String[] labels = new String[catalog.length];
+        int checked = 0;
+        for (int i = 0; i < catalog.length; i++) {
+            labels[i] = catalog[i][1];
+            if (!tp.comCode.isEmpty() && catalog[i][0].equalsIgnoreCase(tp.comCode)) {
+                checked = i;
+            }
+        }
+        new AlertDialog.Builder(this)
+            .setTitle("选择快递公司 · " + tp.waybill)
+            .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                String code = catalog[which][0];
+                String name = catalog[which][1];
+                tp.comCode = code;
+                tp.courier = code.isEmpty() ? LogisticsParser.guessCourierByPrefix(tp.waybill) : name;
+                saveTransitParcels();
+                dialog.dismiss();
+                refreshSingleTransitParcel(tp);
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
+    private void queryPickupCodeFromTransit(TransitParcel tp) {
+        if (tp == null) return;
+        ManualQuery existing = findManualQuery(tp.waybill);
+        if (existing != null) existing.note = tp.note;
+        selectDashboardTab(DASH_TAB_PICKUP);
+        startBackgroundWaybillQuery("auto", tp.waybill);
+        ManualQuery created = findManualQuery(tp.waybill);
+        if (created != null && !tp.note.isEmpty()) {
+            created.note = tp.note;
+            saveManualQueries();
+        }
     }
 
     private void onLogisticsQueryProgress(String waybill, String statusText) {
@@ -2509,7 +2715,11 @@ public final class MainActivity extends Activity {
             }
         }
 
+        if (activeDashboardTab == DASH_TAB_TRANSIT) {
+            sortTransitParcels();
+        }
         String signature = parcelSignature(merged, querying, pending);
+        PickupWidgetProvider.updateFromParcels(this, merged);
         if (signature.equals(parcelListSignature)) return;
         parcelListSignature = signature;
         parcelList.removeAllViews();
@@ -2524,10 +2734,33 @@ public final class MainActivity extends Activity {
                     lp.bottomMargin = dp(10);
                     parcelList.addView(queryingParcelCard(q, dark), lp);
                 }
-                for (PickupEntry entry : merged) {
-                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-                    lp.bottomMargin = dp(10);
-                    parcelList.addView(parcelCard(entry, dark), lp);
+                if (merged.size() >= 2) {
+                    java.util.LinkedHashMap<String, java.util.List<PickupEntry>> groups = new java.util.LinkedHashMap<>();
+                    for (PickupEntry entry : merged) {
+                        String groupKey = entry.station.isEmpty() ? "其他待取包裹" : entry.station;
+                        java.util.List<PickupEntry> bucket = groups.get(groupKey);
+                        if (bucket == null) {
+                            bucket = new java.util.ArrayList<>();
+                            groups.put(groupKey, bucket);
+                        }
+                        bucket.add(entry);
+                    }
+                    boolean firstGroup = true;
+                    for (java.util.Map.Entry<String, java.util.List<PickupEntry>> g : groups.entrySet()) {
+                        parcelList.addView(buildStationGroupHeader(g.getKey(), g.getValue().size(), dark, firstGroup));
+                        firstGroup = false;
+                        for (PickupEntry entry : g.getValue()) {
+                            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+                            lp.bottomMargin = dp(10);
+                            parcelList.addView(parcelCard(entry, dark), lp);
+                        }
+                    }
+                } else {
+                    for (PickupEntry entry : merged) {
+                        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+                        lp.bottomMargin = dp(10);
+                        parcelList.addView(parcelCard(entry, dark), lp);
+                    }
                 }
                 for (ManualQuery q : pending) {
                     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
@@ -2535,7 +2768,7 @@ public final class MainActivity extends Activity {
                     parcelList.addView(pendingParcelCard(q, dark), lp);
                 }
             }
-            TextView footnote = label("跨平台同单自动去重 · 账号登录与号码管理请点右上角「完整页面」",
+            TextView footnote = label("跨平台同单自动去重 · 下拉列表可刷新 · 账号管理请点右上角「完整页面」",
                 11, AppTheme.muted(dark), false);
             footnote.setGravity(Gravity.CENTER);
             footnote.setLineSpacing(dp(2), 1f);
@@ -2547,13 +2780,27 @@ public final class MainActivity extends Activity {
             if (transitVisible == 0) {
                 parcelList.addView(buildEmptyTransitState(dark), new LinearLayout.LayoutParams(-1, -2));
             } else {
+                int pickedUpCount = 0;
                 for (TransitParcel tp : transitParcels) {
+                    if (tp.state == LogisticsParser.State.PICKED_UP) pickedUpCount++;
                     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
                     lp.bottomMargin = dp(10);
                     parcelList.addView(transitParcelCard(tp, dark), lp);
                 }
+                if (pickedUpCount > 0) {
+                    TextView clearSigned = label("清理已签收记录 (" + pickedUpCount + ")", 12, AppTheme.muted(dark), true);
+                    clearSigned.setGravity(Gravity.CENTER);
+                    clearSigned.setPadding(dp(14), dp(8), dp(14), dp(8));
+                    clearSigned.setBackground(ripplePill(AppTheme.surface(dark), AppTheme.border(dark), 16, dark));
+                    clearSigned.setOnClickListener(v -> clearSignedTransitParcels());
+                    LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
+                    clp.gravity = Gravity.CENTER_HORIZONTAL;
+                    clp.topMargin = dp(2);
+                    clp.bottomMargin = dp(4);
+                    parcelList.addView(clearSigned, clp);
+                }
             }
-            TextView footnote = label("点「刷新」批量更新全部在途包裹 · 到达驿站或快递柜后自动移入「待取包裹」",
+            TextView footnote = label("下拉或点「刷新」极速更新 · 派送中优先置顶 · 到站自动移入「待取包裹」",
                 11, AppTheme.muted(dark), false);
             footnote.setGravity(Gravity.CENTER);
             footnote.setLineSpacing(dp(2), 1f);
@@ -2561,6 +2808,53 @@ public final class MainActivity extends Activity {
             LinearLayout.LayoutParams footLp = new LinearLayout.LayoutParams(-1, -2);
             footLp.topMargin = dp(2);
             parcelList.addView(footnote, footLp);
+        }
+    }
+
+    private LinearLayout buildStationGroupHeader(String stationName, int count, boolean dark, boolean first) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(4), first ? dp(2) : dp(8), dp(4), dp(6));
+
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(R.drawable.ic_station);
+        icon.setColorFilter(AppTheme.accentText(dark));
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(14), dp(14));
+        iconLp.setMarginEnd(dp(6));
+        row.addView(icon, iconLp);
+
+        TextView name = label(stationName, 12, AppTheme.ink(dark), true);
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        row.addView(name, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView countPill = label(count + " 件", 10, AppTheme.muted(dark), true);
+        countPill.setPadding(dp(7), dp(2), dp(7), dp(2));
+        countPill.setBackground(background(AppTheme.elevated(dark), 9));
+        LinearLayout.LayoutParams countLp = new LinearLayout.LayoutParams(-2, -2);
+        countLp.setMarginStart(dp(6));
+        row.addView(countPill, countLp);
+        return row;
+    }
+
+    private void clearSignedTransitParcels() {
+        boolean removed = false;
+        for (int i = transitParcels.size() - 1; i >= 0; i--) {
+            TransitParcel tp = transitParcels.get(i);
+            if (tp.state == LogisticsParser.State.PICKED_UP) {
+                if (logisticsQueryManager != null) logisticsQueryManager.cancel(tp.waybill);
+                expandedTransitWaybills.remove(tp.waybill);
+                transitParcels.remove(i);
+                removed = true;
+            }
+        }
+        if (removed) {
+            saveTransitParcels();
+            parcelListSignature = "";
+            renderParcelList();
+            android.widget.Toast.makeText(this, "已清理全部已签收记录", android.widget.Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -2656,7 +2950,11 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(-1, -2);
         metaLp.topMargin = dp(4);
         String latestTime = tp.nodes.isEmpty() ? "" : tp.nodes.get(0).time;
-        String metaText = "单号 " + tp.waybill + (latestTime.isEmpty() ? "" : (" · " + latestTime));
+        String relUpdate = LogisticsParser.formatRelativeTime(tp.updatedAt, System.currentTimeMillis());
+        String timeTag = !latestTime.isEmpty() ? latestTime : relUpdate;
+        String metaText = "单号 " + tp.waybill
+            + (timeTag.isEmpty() ? "" : (" · " + timeTag))
+            + (!latestTime.isEmpty() && !relUpdate.isEmpty() ? (" (" + relUpdate + ")") : "");
         TextView meta = label(metaText, 11, AppTheme.muted(dark), false);
         meta.setFontFeatureSettings("tnum");
         meta.setSingleLine(true);
@@ -2807,7 +3105,12 @@ public final class MainActivity extends Activity {
         return lp;
     }
 
-    private LinearLayout buildTransitActionsRow(TransitParcel tp, boolean dark, int accent) {
+    private android.widget.HorizontalScrollView buildTransitActionsRow(TransitParcel tp, boolean dark, int accent) {
+        android.widget.HorizontalScrollView scroller = new android.widget.HorizontalScrollView(this);
+        scroller.setHorizontalScrollBarEnabled(false);
+        scroller.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        scroller.setFillViewport(true);
+
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
@@ -2823,14 +3126,34 @@ public final class MainActivity extends Activity {
             actions.addView(tailBtn, lp);
         }
 
-        TextView copyBtn = label("复制单号", 11, AppTheme.muted(dark), true);
-        copyBtn.setGravity(Gravity.CENTER);
-        copyBtn.setPadding(dp(9), 0, dp(9), 0);
-        copyBtn.setBackground(ripplePill(AppTheme.elevated(dark), AppTheme.border(dark), 13, dark));
-        copyBtn.setOnClickListener(v -> copyToClipboard("快递单号", tp.waybill, "已复制单号：" + tp.waybill));
-        LinearLayout.LayoutParams cpLp = new LinearLayout.LayoutParams(-2, dp(28));
-        cpLp.setMarginEnd(dp(6));
-        actions.addView(copyBtn, cpLp);
+        if (tp.state != LogisticsParser.State.PICKED_UP) {
+            TextView codeBtn = label("查取件码", 11, AppTheme.accentText(dark), true);
+            codeBtn.setGravity(Gravity.CENTER);
+            codeBtn.setPadding(dp(9), 0, dp(9), 0);
+            codeBtn.setBackground(ripplePill(AppTheme.accentSoft(dark), AppTheme.accentBorder(dark), 13, dark));
+            codeBtn.setOnClickListener(v -> queryPickupCodeFromTransit(tp));
+            LinearLayout.LayoutParams cdLp = new LinearLayout.LayoutParams(-2, dp(28));
+            cdLp.setMarginEnd(dp(6));
+            actions.addView(codeBtn, cdLp);
+
+            TextView refBtn = label("刷新", 11, accent, true);
+            refBtn.setGravity(Gravity.CENTER);
+            refBtn.setPadding(dp(9), 0, dp(9), 0);
+            refBtn.setBackground(ripplePill(AppTheme.softTint(accent, dark), AppTheme.border(dark), 13, dark));
+            refBtn.setOnClickListener(v -> refreshSingleTransitParcel(tp));
+            LinearLayout.LayoutParams rfLp = new LinearLayout.LayoutParams(-2, dp(28));
+            rfLp.setMarginEnd(dp(6));
+            actions.addView(refBtn, rfLp);
+
+            TextView comBtn = label("换快递", 11, AppTheme.muted(dark), true);
+            comBtn.setGravity(Gravity.CENTER);
+            comBtn.setPadding(dp(9), 0, dp(9), 0);
+            comBtn.setBackground(ripplePill(AppTheme.elevated(dark), AppTheme.border(dark), 13, dark));
+            comBtn.setOnClickListener(v -> showChangeCourierDialog(tp));
+            LinearLayout.LayoutParams cmLp = new LinearLayout.LayoutParams(-2, dp(28));
+            cmLp.setMarginEnd(dp(6));
+            actions.addView(comBtn, cmLp);
+        }
 
         TextView noteBtn = label("备注", 11, AppTheme.muted(dark), true);
         noteBtn.setGravity(Gravity.CENTER);
@@ -2841,16 +3164,14 @@ public final class MainActivity extends Activity {
         ntLp.setMarginEnd(dp(6));
         actions.addView(noteBtn, ntLp);
 
-        if (tp.state != LogisticsParser.State.PICKED_UP) {
-            TextView refBtn = label("刷新", 11, accent, true);
-            refBtn.setGravity(Gravity.CENTER);
-            refBtn.setPadding(dp(10), 0, dp(10), 0);
-            refBtn.setBackground(ripplePill(AppTheme.softTint(accent, dark), AppTheme.border(dark), 13, dark));
-            refBtn.setOnClickListener(v -> refreshSingleTransitParcel(tp));
-            LinearLayout.LayoutParams rfLp = new LinearLayout.LayoutParams(-2, dp(28));
-            rfLp.setMarginEnd(dp(6));
-            actions.addView(refBtn, rfLp);
-        }
+        TextView copyBtn = label("复制单号", 11, AppTheme.muted(dark), true);
+        copyBtn.setGravity(Gravity.CENTER);
+        copyBtn.setPadding(dp(9), 0, dp(9), 0);
+        copyBtn.setBackground(ripplePill(AppTheme.elevated(dark), AppTheme.border(dark), 13, dark));
+        copyBtn.setOnClickListener(v -> copyToClipboard("快递单号", tp.waybill, "已复制单号：" + tp.waybill));
+        LinearLayout.LayoutParams cpLp = new LinearLayout.LayoutParams(-2, dp(28));
+        cpLp.setMarginEnd(dp(6));
+        actions.addView(copyBtn, cpLp);
 
         TextView delBtn = label("删除", 11, AppTheme.muted(dark), true);
         delBtn.setGravity(Gravity.CENTER);
@@ -2858,7 +3179,9 @@ public final class MainActivity extends Activity {
         delBtn.setBackground(ripplePill(AppTheme.elevated(dark), AppTheme.border(dark), 13, dark));
         delBtn.setOnClickListener(v -> confirmRemoveTransitParcel(tp));
         actions.addView(delBtn, new LinearLayout.LayoutParams(-2, dp(28)));
-        return actions;
+
+        scroller.addView(actions, new FrameLayout.LayoutParams(-2, -2));
+        return scroller;
     }
 
     private LinearLayout buildEmptyParcelState(boolean dark) {
@@ -3097,6 +3420,24 @@ public final class MainActivity extends Activity {
         }
 
         if (!pickedUp) {
+            if (!needLogin && !needPhoneVerify) {
+                int transitBlue = AppTheme.transitAccent(LogisticsParser.State.IN_TRANSIT, dark);
+                TextView trackBtn = label("查物流", 12, transitBlue, true);
+                trackBtn.setGravity(Gravity.CENTER);
+                trackBtn.setPadding(dp(11), 0, dp(11), 0);
+                trackBtn.setBackground(ripplePill(AppTheme.softTint(transitBlue, dark), AppTheme.border(dark), 14, dark));
+                trackBtn.setOnClickListener(v -> {
+                    if (waybillQueryManager != null) waybillQueryManager.cancel(query.waybill);
+                    manualQueries.remove(query);
+                    saveManualQueries();
+                    parcelListSignature = "";
+                    startBackgroundLogisticsQuery(query.waybill, query.note, "");
+                });
+                LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(-2, dp(30));
+                trLp.setMarginEnd(dp(8));
+                actions.addView(trackBtn, trLp);
+            }
+
             TextView retryBtn = label("重新查询", 12, AppTheme.accentText(dark), true);
             retryBtn.setGravity(Gravity.CENTER);
             retryBtn.setPadding(dp(12), 0, dp(12), 0);
@@ -3163,14 +3504,32 @@ public final class MainActivity extends Activity {
         codeRow.addView(code, new LinearLayout.LayoutParams(0, -2, 1f));
 
         if (!entry.code.isEmpty()) {
+            TextView showBtn = label("出示", 11, accent, true);
+            showBtn.setGravity(Gravity.CENTER);
+            showBtn.setPadding(dp(10), 0, dp(10), 0);
+            showBtn.setBackground(ripplePill(AppTheme.sourceSoftBg(sourceText, dark), AppTheme.border(dark), 13, dark));
+            showBtn.setOnClickListener(v -> showBigPickupCodeDialog(entry));
+            LinearLayout.LayoutParams showLp = new LinearLayout.LayoutParams(-2, dp(26));
+            showLp.setMarginStart(dp(6));
+            codeRow.addView(showBtn, showLp);
+
             TextView copyBtn = label("复制", 11, AppTheme.muted(dark), true);
             copyBtn.setGravity(Gravity.CENTER);
             copyBtn.setPadding(dp(10), 0, dp(10), 0);
             copyBtn.setBackground(ripplePill(AppTheme.elevated(dark), AppTheme.border(dark), 13, dark));
             copyBtn.setOnClickListener(v -> copyToClipboard("取件码", entry.code, "已复制取件码：" + entry.code));
             LinearLayout.LayoutParams copyLp = new LinearLayout.LayoutParams(-2, dp(26));
-            copyLp.setMarginStart(dp(8));
+            copyLp.setMarginStart(dp(6));
             codeRow.addView(copyBtn, copyLp);
+        } else if (sourceText.contains("京东")) {
+            TextView jdViewBtn = label("查看 ›", 11, accent, true);
+            jdViewBtn.setGravity(Gravity.CENTER);
+            jdViewBtn.setPadding(dp(10), 0, dp(10), 0);
+            jdViewBtn.setBackground(ripplePill(AppTheme.sourceSoftBg(sourceText, dark), AppTheme.border(dark), 13, dark));
+            jdViewBtn.setOnClickListener(v -> openPlatformLogin(TAB_JD));
+            LinearLayout.LayoutParams jdLp = new LinearLayout.LayoutParams(-2, dp(26));
+            jdLp.setMarginStart(dp(8));
+            codeRow.addView(jdViewBtn, jdLp);
         }
         body.addView(codeRow, codeRowLp);
 
@@ -3213,6 +3572,9 @@ public final class MainActivity extends Activity {
         if (!entry.code.isEmpty()) {
             card.setClickable(true);
             card.setOnClickListener(v -> copyToClipboard("取件码", entry.code, "已复制取件码：" + entry.code));
+        } else if (sourceText.contains("京东")) {
+            card.setClickable(true);
+            card.setOnClickListener(v -> openPlatformLogin(TAB_JD));
         }
         card.setContentDescription((entry.station.isEmpty() ? "" : entry.station + "，")
             + (entry.code.isEmpty() ? "暂无取件码" : "取件码 " + entry.code)
@@ -3224,6 +3586,91 @@ public final class MainActivity extends Activity {
             });
         }
         return card;
+    }
+
+    private void showBigPickupCodeDialog(PickupEntry entry) {
+        if (isFinishing() || isDestroyed() || entry == null || entry.code.isEmpty()) return;
+        boolean dark = isDark();
+        int ink = AppTheme.ink(dark), muted = AppTheme.muted(dark), surface = AppTheme.surface(dark);
+        int accent = AppTheme.sourceAccent(entry.sourceLabel(), dark);
+
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER_HORIZONTAL);
+        content.setPadding(dp(24), dp(26), dp(24), dp(22));
+        GradientDrawable bg = background(surface, 26);
+        bg.setStroke(dp(1), AppTheme.border(dark));
+        content.setBackground(bg);
+
+        TextView badge = label(entry.sourceLabel(), 11, accent, true);
+        badge.setPadding(dp(10), dp(4), dp(10), dp(4));
+        badge.setBackground(background(AppTheme.sourceSoftBg(entry.sourceLabel(), dark), 12));
+        content.addView(badge);
+
+        TextView stationView = label(entry.station.isEmpty() ? "待取包裹" : entry.station, 16, ink, true);
+        stationView.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(-1, -2);
+        stLp.topMargin = dp(12);
+        content.addView(stationView, stLp);
+
+        int codeSp = entry.code.length() > 10 ? 32 : (entry.code.length() > 7 ? 38 : 46);
+        TextView bigCode = label(entry.code, codeSp, accent, true);
+        bigCode.setFontFeatureSettings("tnum");
+        bigCode.setLetterSpacing(0.05f);
+        bigCode.setGravity(Gravity.CENTER);
+        bigCode.setMaxLines(2);
+        bigCode.setTextIsSelectable(true);
+        bigCode.setPadding(dp(12), dp(18), dp(12), dp(18));
+        GradientDrawable codeBg = background(AppTheme.bg(dark), 18);
+        codeBg.setStroke(dp(1), AppTheme.border(dark));
+        bigCode.setBackground(codeBg);
+        LinearLayout.LayoutParams codeLp = new LinearLayout.LayoutParams(-1, -2);
+        codeLp.topMargin = dp(16);
+        content.addView(bigCode, codeLp);
+
+        if (!entry.detail.isEmpty()) {
+            TextView detailView = label(entry.detail, 12, muted, false);
+            detailView.setGravity(Gravity.CENTER);
+            detailView.setLineSpacing(dp(2), 1f);
+            LinearLayout.LayoutParams dtLp = new LinearLayout.LayoutParams(-1, -2);
+            dtLp.topMargin = dp(12);
+            content.addView(detailView, dtLp);
+        }
+
+        TextView tip = label("屏幕已临时提亮并保持常亮，方便向站长出示", 11, muted, false);
+        tip.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams tipLp = new LinearLayout.LayoutParams(-1, -2);
+        tipLp.topMargin = dp(8);
+        content.addView(tip, tipLp);
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(-1, dp(44));
+        btnLp.topMargin = dp(18);
+        TextView copyBtn = label("复制取件码", 14, AppTheme.accentText(dark), true);
+        TextView closeBtn = label("关闭", 14, Color.WHITE, true);
+        copyBtn.setGravity(Gravity.CENTER);
+        closeBtn.setGravity(Gravity.CENTER);
+        copyBtn.setBackground(ripplePill(AppTheme.accentSoft(dark), AppTheme.accentBorder(dark), 22, dark));
+        closeBtn.setBackground(rippleFilled(AppTheme.ACCENT, 22));
+        btns.addView(copyBtn, new LinearLayout.LayoutParams(0, -1, 1f));
+        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(0, -1, 1f);
+        closeLp.setMarginStart(dp(10));
+        btns.addView(closeBtn, closeLp);
+        content.addView(btns, btnLp);
+
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(content).create();
+        copyBtn.setOnClickListener(v -> copyToClipboard("取件码", entry.code, "已复制取件码：" + entry.code));
+        closeBtn.setOnClickListener(v -> dialog.dismiss());
+        dialog.show();
+        android.view.Window dialogWin = dialog.getWindow();
+        if (dialogWin != null) {
+            dialogWin.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+            android.view.WindowManager.LayoutParams lp = dialogWin.getAttributes();
+            lp.screenBrightness = 1f;
+            dialogWin.setAttributes(lp);
+            dialogWin.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
     }
 
     private View platformTitle(int index, String name, int icon) {
@@ -4447,6 +4894,9 @@ public final class MainActivity extends Activity {
         if (phoneAddView != null) phoneAddView.onResume();
         if (waybillQueryManager != null) waybillQueryManager.resume();
         if (logisticsQueryManager != null) logisticsQueryManager.resume();
+        if (activeDashboardTab == DASH_TAB_TRANSIT) {
+            maybeAutoRefreshTransit();
+        }
         pddPage.resumePage(selected == TAB_PDD);
         jdPage.resumePage(selected == TAB_JD);
         if (selected == TAB_CAINIAO && opened[TAB_CAINIAO]) cainiaoPage.showPage();
@@ -4514,7 +4964,7 @@ public final class MainActivity extends Activity {
     }
 
     private static final class TransitParcel {
-        String waybill, courier, note, phone4, statusMessage;
+        String waybill, courier, note, phone4, comCode, statusMessage;
         LogisticsParser.State state = LogisticsParser.State.UNKNOWN;
         boolean querying, needsPhoneTail;
         long updatedAt;
@@ -4525,6 +4975,7 @@ public final class MainActivity extends Activity {
             this.courier = courier == null ? "" : courier;
             this.note = note == null ? "" : note;
             this.phone4 = phone4 == null ? "" : phone4;
+            this.comCode = "";
             this.statusMessage = "";
         }
 

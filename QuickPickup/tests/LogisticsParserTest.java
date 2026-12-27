@@ -15,7 +15,32 @@ public final class LogisticsParserTest {
         testPromoRowsFiltered();
         testPhoneTailDetection();
         testCourierPrefixFallback();
+        testNoResultPlaceholderFiltered();
+        testSortingAndRelativeTime();
         System.out.println("LogisticsParserTest: all passed");
+    }
+
+    private static void testSortingAndRelativeTime() {
+        assertEquals(0, LogisticsParser.stateSortOrder(LogisticsParser.State.DELIVERING, false), "delivering first");
+        assertEquals(1, LogisticsParser.stateSortOrder(LogisticsParser.State.IN_TRANSIT, false), "in-transit second");
+        assertEquals(2, LogisticsParser.stateSortOrder(LogisticsParser.State.COLLECTED, false), "collected third");
+        assertEquals(4, LogisticsParser.stateSortOrder(LogisticsParser.State.PICKED_UP, false), "picked up last");
+        assertEquals("顺丰速运", LogisticsParser.courierNameForCode("shunfeng"), "courier name lookup");
+        assertEquals("", LogisticsParser.formatRelativeTime(0L, 1000L), "unset time");
+        assertEquals("刚刚更新", LogisticsParser.formatRelativeTime(10000L, 45000L), "just now");
+        assertEquals("5分钟前更新", LogisticsParser.formatRelativeTime(1000L, 301_000L), "5 mins ago");
+        assertEquals("2小时前更新", LogisticsParser.formatRelativeTime(1000L, 7_201_000L), "2 hours ago");
+        assertEquals("3天前更新", LogisticsParser.formatRelativeTime(1000L, 1000L + 3L * 86_400_000L), "3 days ago");
+    }
+
+    private static void testNoResultPlaceholderFiltered() {
+        List<LogisticsParser.Node> nodes = Collections.singletonList(
+            new LogisticsParser.Node("2026-12-27 09:00", "查无结果")
+        );
+        LogisticsParser.Parsed parsed = LogisticsParser.parse("YT7482910482311", "圆通速递", nodes, true);
+        assertEquals(0, parsed.nodes.size(), "查无结果 must be filtered out");
+        assertEquals("yuantong", LogisticsParser.guessComCodeByPrefix("YT7482910482311"), "comCode guess");
+        assertEquals("shunfeng", LogisticsParser.guessComCodeByPrefix("SF1684920381920"), "sf comCode guess");
     }
 
     private static void testTransitHubIsNotArrived() {

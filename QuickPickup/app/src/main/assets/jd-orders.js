@@ -47,8 +47,13 @@
   }
   function extractStation(detail){
    var s=String(detail||'').replace(/\s+/g,' ').trim();
-   var loc=s.match(/【([^】]{2,40}?(?:驿站|自提点|代收点|快递柜|自提柜|丰巢|门卫|超市|菜鸟)[^】]{0,20})】/);
+   var loc=s.match(/【([^】]{2,40}?(?:驿站|自提点|代收点|快递柜|自提柜|智能柜|丰巢|蜂巢|兔喜|菜鸟|近邻宝|速递易|门卫|超市|服务站|京东帮|快递点)[^】]{0,20})】/);
    return loc?loc[1]:'';
+  }
+  function extractWaybill(text){
+   var compact=String(text||'').replace(/\s+/g,'');
+   var m=compact.match(/(?:JD[A-Z0-9]{10,20}|SF\d{12,15}|YT\d{13,16}|JT\d{13,16}|ZTO\d{12,16}|STO\d{12,16})/i);
+   return m?m[0].toUpperCase():'';
   }
   function shortSummary(detail,tip){
    var s=String(detail||'').replace(/\s+/g,' ').trim();
@@ -58,34 +63,51 @@
    if(brief.length>48)brief=brief.slice(0,48)+'…';
    return brief||(tip||'');
   }
+  function findOrderList(root){
+   if(!root||typeof root!=='object')return null;
+   if(root.body&&Array.isArray(root.body.orderList))return root.body.orderList;
+   if(Array.isArray(root.orderList))return root.orderList;
+   if(root.data&&Array.isArray(root.data.orderList))return root.data.orderList;
+   if(root.result&&Array.isArray(root.result.orderList))return root.result.orderList;
+   if(root.body&&Array.isArray(root.body.orderInfoList))return root.body.orderInfoList;
+   if(root.data&&Array.isArray(root.data.orderInfoList))return root.data.orderInfoList;
+   return null;
+  }
   function consume(root) {
-   var list=root&&root.body&&Array.isArray(root.body.orderList)?root.body.orderList:(root&&Array.isArray(root.orderList)?root.orderList:null);
+   var list=findOrderList(root);
    if(!list)return;
    var rows=[],seen=Object.create(null);
    list.slice(0,100).forEach(function(o){
     if(!o||!o.orderId||seen[o.orderId])return;
-    var status=clean(o.orderStatusInfo&&o.orderStatusInfo.orderStatusName,100);
+    var status=clean((o.orderStatusInfo&&o.orderStatusInfo.orderStatusName)||o.orderStatusName||o.statusName,100);
     if(/取消|关闭|退款/.test(status))return;
-    var p=o.progressInfo||{},text=clean(p.content,1500),tip=clean(p.tip,500),title=clean(p.title,200),sub=clean(p.subContent,500);
+    var p=o.progressInfo||o.logisticsInfo||{},text=clean(p.content||p.msg||o.orderMsg,1500),tip=clean(p.tip,500),title=clean(p.title,200),sub=clean(p.subContent,500);
     var pText=buildPromptText(o.promptInfo);
     var detailText=text||pText||tip||sub;
     var goods=Array.isArray(o.wareInfoList)?o.wareInfoList[0]:null;
     var name=clean(goods&&goods.wareName,180)||clean(o.wareName,180)||'京东订单';
     var image=jdImage(goods&&(goods.imageUrl||goods.imgUrl||goods.imgPath||goods.picUrl));
-    var extracted=code(text+' '+pText+' '+status+' '+tip+' '+title+' '+sub);
+    var combined=text+' '+pText+' '+status+' '+tip+' '+title+' '+sub;
+    var extracted=code(combined);
     var done=/完成|签收|已取/.test(status);
-    var arrived=!!extracted||(!done&&(/待取|待自提|待提货/.test(status)||/已派送至|已投递|已放入|已存放在|已到达.*(?:驿站|自提点|代收点|快递柜|自提柜)|请您?凭(?:取件码|提货码|取货码|自提码)/.test(detailText)));
+    var arrived=!!extracted||(!done&&(/待取|待自提|待提货/.test(status)||/已派送至|已投递|已放入|已存放在|已存放至|已存入|已代收|代收点|已到达.{0,16}(?:驿站|自提点|代收点|快递柜|自提柜|智能柜|丰巢|兔喜|菜鸟|服务站)|请您?凭(?:取件码|提货码|取货码|自提码|开箱码)/.test(detailText)));
     var link=jdLink(p.progressLink)||jdLink(o.orderDetailLink);
     var station=extractStation(detailText);
-    rows.push({id:String(o.orderId).slice(0,80),name:name,image:image,station:station,
+    var waybill=clean(o.waybillCode||o.deliveryId||p.waybillCode||p.deliveryId,40)||extractWaybill(combined);
+    rows.push({id:String(o.orderId).slice(0,80),waybill:waybill,name:name,image:image,station:station,
      status:status,detail:shortSummary(detailText,tip),code:extracted,arrived:arrived,link:link});
     seen[o.orderId]=true;
    });
    state.orders=rows;state.captured=true;state.revision++;
   }
   function response(text) {
-   if(typeof text!=='string'||text.length>2097152||text.indexOf('"orderList"')<0)return;
-   try{consume(JSON.parse(text));}catch(ignore){}
+   if(typeof text!=='string'||text.length>2097152||(text.indexOf('"orderList"')<0&&text.indexOf('"orderInfoList"')<0))return;
+   var payload=text.trim();
+   if(payload.charAt(0)!=='{'&&payload.charAt(0)!=='['){
+    var open=payload.indexOf('('),close=payload.lastIndexOf(')');
+    if(open>0&&close>open)payload=payload.slice(open+1,close).trim();
+   }
+   try{consume(JSON.parse(payload));}catch(ignore){}
   }
   var send=XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.send=function(){
@@ -113,18 +135,32 @@
   };
   // Fallback only extracts bounded order blocks; never reads login form values.
   function domOrders(){
-   var nodes=document.querySelectorAll('a[href*="orderId"],a[href*="orderid"]'),rows=[],seen=Object.create(null);
+   var nodes=document.querySelectorAll('a[href*="orderId"],a[href*="orderid"],[data-order-id],[class*="order-item"],[class*="orderItem"],[class*="order_item"]'),rows=[],seen=Object.create(null),seenBlocks=[];
    for(var i=0;i<nodes.length&&rows.length<50;i++){
-    var link=nodes[i],url;
-    try{url=new URL(link.href,location.href);}catch(ignore){continue;}
-    if(!/(^|\.)jd\.com$/i.test(url.hostname))continue;
-    var id=url.searchParams.get('orderId')||url.searchParams.get('orderid');
-    if(!id||seen[id])continue;
-    var block=link.closest('li,[class*="order-item"],[class*="orderItem"],[class*="order_item"]');
-    if(!block)continue;
-    var text=(block.innerText||'').slice(0,2000),value=code(text);
-    if(!value||/取消|关闭|退款/.test(text))continue;
-    seen[id]=true;rows.push({id:id.slice(0,80),name:'京东待取订单',status:'待取件',detail:text.slice(0,500),code:value});
+    var node=nodes[i],id='',block=null;
+    if(node.tagName==='A'&&node.href){
+     var url;
+     try{url=new URL(node.href,location.href);}catch(ignore){continue;}
+     if(!/(^|\.)jd\.com$/i.test(url.hostname))continue;
+     id=url.searchParams.get('orderId')||url.searchParams.get('orderid')||'';
+     block=node.closest('li,[class*="order-item"],[class*="orderItem"],[class*="order_item"]');
+    }else{
+     block=node;
+     id=(node.getAttribute&&node.getAttribute('data-order-id'))||('dom_'+i);
+    }
+    if(!block||seenBlocks.indexOf(block)>=0)continue;
+    var text=(block.innerText||'').slice(0,2000);
+    if(!text||/取消|关闭|退款|已完成|已签收|已取件/.test(text))continue;
+    var value=code(text);
+    var arrived=!!value||/待取件|待自提|待提货|已派送至|已放入|已存入|已投递.{0,12}(?:驿站|快递柜|自提柜|丰巢|代收点)|请您?凭(?:取件码|提货码|取货码)/.test(text);
+    if(!arrived)continue;
+    var station=extractStation(text);
+    var dedupKey=id.indexOf('dom_')===0?(value?(value+'|'+station):(text.slice(0,80))):id;
+    if(seen[dedupKey])continue;
+    seen[dedupKey]=true;
+    seenBlocks.push(block);
+    rows.push({id:String(id).slice(0,80),waybill:extractWaybill(text),name:'京东待取订单',station:station,
+     status:'待取件',detail:shortSummary(text,''),code:value,arrived:true});
    }
    return rows;
   }

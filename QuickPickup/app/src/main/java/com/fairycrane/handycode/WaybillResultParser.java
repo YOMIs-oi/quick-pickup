@@ -114,12 +114,12 @@ public final class WaybillResultParser {
         String safeText = text == null ? "" : text.replace('\r', '\n').replace('\u00a0', ' ');
         if (CAPTCHA_TEXT_PATTERN.matcher(safeText).find()) return Problem.CAPTCHA_REQUIRED;
         if (LOGIN_TEXT_PATTERN.matcher(safeText).find()) return Problem.LOGIN_REQUIRED;
-        if (submitted && elapsedAfterSubmitMs >= 1200L) {
+        if (submitted && elapsedAfterSubmitMs >= 900L) {
             if (PHONE_VERIFY_PATTERN.matcher(safeText).find()) return Problem.PHONE_VERIFY_REQUIRED;
             if (PICKED_UP_PATTERN.matcher(safeText).find()) return Problem.ALREADY_PICKED_UP;
             if (IN_TRANSIT_PATTERN.matcher(safeText).find()) return Problem.IN_TRANSIT;
         }
-        if (submitted && elapsedAfterSubmitMs >= 2200L && NOT_FOUND_TEXT_PATTERN.matcher(safeText).find()) {
+        if (submitted && elapsedAfterSubmitMs >= 1200L && NOT_FOUND_TEXT_PATTERN.matcher(safeText).find()) {
             return Problem.NOT_FOUND;
         }
         return Problem.NONE;

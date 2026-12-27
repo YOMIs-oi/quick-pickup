@@ -116,7 +116,10 @@ final class ThemeTransition {
         try {
             PixelCopy.request(window, new Rect(windowArea), frame, result -> {
                 main.removeCallbacks(timeout);
-                if (generation != token) return;
+                if (generation != token) {
+                    if (!frame.isRecycled()) frame.recycle();
+                    return;
+                }
                 BitmapDrawable snapshot = null;
                 if (result == PixelCopy.SUCCESS) {
                     snapshot = new BitmapDrawable(root.getResources(), frame);
@@ -126,11 +129,14 @@ final class ThemeTransition {
                     Rect overlayArea = new Rect(windowArea);
                     overlayArea.offset(-rootLocation[0], -rootLocation[1]);
                     snapshot.setBounds(overlayArea);
+                } else {
+                    if (!frame.isRecycled()) frame.recycle();
                 }
                 done.accept(snapshot);
             }, main);
         } catch (IllegalArgumentException unavailable) {
             main.removeCallbacks(timeout);
+            if (!frame.isRecycled()) frame.recycle();
             timeout.run();
         }
     }
@@ -174,8 +180,10 @@ final class ThemeTransition {
 
     private void clearFrame() {
         if (previous != null) {
+            Bitmap bmp = previous.getBitmap();
             root.getOverlay().remove(previous);
             previous = null;
+            if (bmp != null && !bmp.isRecycled()) bmp.recycle();
         }
     }
 }

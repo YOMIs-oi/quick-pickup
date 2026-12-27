@@ -66,4 +66,21 @@ const emptyResponse=new empty.Xhr();emptyResponse.send();emptyResponse.responseT
 emptyResponse.listeners.forEach(fn=>fn.call(emptyResponse));
 assert.equal(empty.ctx.HandyJdOrders.snapshot().ready,true,'Successful empty response is ready');
 assert.equal(empty.ctx.HandyJdOrders.snapshot().problem,'');
+const jsonp=fixture();
+const jsonpXhr=new jsonp.Xhr();jsonpXhr.send();
+jsonpXhr.responseText='jsonp_12345({"data":{"orderList":[{"orderId":"jp1","waybillCode":"JDV012345678901","wareInfoList":[{"wareName":"京东自营图书"}],"orderStatusInfo":{"orderStatusName":"等待收货"},"progressInfo":{"content":"已存放至【南门丰巢快递柜】，取件码：445566"}}]}})'
+jsonpXhr.listeners.forEach(fn=>fn.call(jsonpXhr));
+const jpSnap=jsonp.ctx.HandyJdOrders.snapshot();
+assert.equal(jpSnap.ready,true,'JSONP + data.orderList response captured');
+assert.equal(jpSnap.orders.length,1);
+assert.equal(jpSnap.orders[0].code,'445566');
+assert.equal(jpSnap.orders[0].waybill,'JDV012345678901');
+assert.equal(jpSnap.orders[0].station,'南门丰巢快递柜');
+const domDup=fixture();
+const sharedCard={innerText:'等待收货 已派送至【东门菜鸟驿站】，取件码：7-8-9012',getAttribute(){return null;}};
+const anchor={tagName:'A',href:'https://trade.m.jd.com/order/detail?orderId=ord99',closest(){return sharedCard;}};
+domDup.ctx.document.querySelectorAll=selector=>{assert.ok(selector.startsWith('a['));return [anchor,sharedCard];};
+const domSnap=domDup.ctx.HandyJdOrders.snapshot();
+assert.equal(domSnap.orders.length,1,'DOM fallback must not emit duplicate cards for anchor + parent container');
+assert.equal(domSnap.orders[0].code,'7-8-9012');
 console.log('JD order capture, extraction, cancellation, deduplication, login and origin checks passed');

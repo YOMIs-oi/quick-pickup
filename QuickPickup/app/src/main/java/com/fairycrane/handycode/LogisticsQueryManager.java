@@ -18,23 +18,39 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.zip.GZIPInputStream;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.json.JSONTokener;
 
 /**
- * Dual-channel background courier logistics query manager.
- * Channel 1 queries the public mobile tracking page (m.kuaidi100.com) inside an
- * occluded full-viewport WebView. If Channel 1 returns no timeline or encounters
- * a challenge/error, Channel 2 automatically falls back to the authorized
- * Taobao/Cainiao query page (school-search-ssr).
+ * Multi-stage background courier logistics query manager.
+ * Stage 0 (Fast Concurrent HTTP): resolves top candidate couriers via autoComNum
+ * and queries m.kuaidi100.com/query directly over HTTPS (typically 0.3-0.8s,
+ * supporting up to 3 concurrent refreshes and multi-courier retry on numeric waybills).
+ * Stage 1 (WebView fallback): falls back to m.kuaidi100.com mobile page when HTTP
+ * is rate-limited or returns an unexpected format.
+ * Stage 2 (Official fallback): falls back to the authorized Taobao/Cainiao query
+ * page (school-search-ssr) to capture Cainiao-only parcels or arrived pickup codes.
  */
 final class LogisticsQueryManager {
     interface Listener {
@@ -86,25 +102,32 @@ final class LogisticsQueryManager {
     private static final class Task {
         final String waybill;
         final String phone4;
+        final String forcedComCode;
         final boolean allowTaobaoFallback;
-        int channel; // 0 = kuaidi100, 1 = taobao fallback
+        int channel; // 0 = kuaidi100 WebView, 1 = taobao fallback
         String primaryError = "";
 
-        Task(String waybill, String phone4, boolean allowTaobaoFallback) {
+        Task(String waybill, String phone4, String forcedComCode, boolean allowTaobaoFallback, int startChannel) {
             this.waybill = waybill;
             this.phone4 = phone4 == null ? "" : phone4.replaceAll("\\D", "");
+            this.forcedComCode = forcedComCode == null ? "" : forcedComCode.trim().toLowerCase(Locale.ROOT);
             this.allowTaobaoFallback = allowTaobaoFallback;
-            this.channel = 0;
+            this.channel = startChannel;
         }
     }
 
     private static final int CHANNEL_KUAIDI100 = 0;
     private static final int CHANNEL_TAOBAO = 1;
-    private static final long KUAIDI100_TIMEOUT_MS = 18000L;
-    private static final long TAOBAO_TIMEOUT_MS = 16000L;
-    private static final long PAGE_START_FALLBACK_MS = 4500L;
+    private static final long KUAIDI100_TIMEOUT_MS = 10000L;
+    private static final long TAOBAO_TIMEOUT_MS = 10000L;
+    private static final long PAGE_START_FALLBACK_MS = 2200L;
+    private static final String MOBILE_UA =
+        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService httpPool = Executors.newFixedThreadPool(5);
+    private final java.util.concurrent.atomic.AtomicInteger httpSeq = new java.util.concurrent.atomic.AtomicInteger();
+    private final Map<String, Integer> activeHttpTokens = new ConcurrentHashMap<>();
     private final WebView web;
     private final Listener listener;
     private final Deque<Task> queue = new ArrayDeque<>();
@@ -132,6 +155,8 @@ final class LogisticsQueryManager {
         settings.setTextZoom(100);
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
+        settings.setLoadsImagesAutomatically(false);
+        settings.setBlockNetworkImage(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -152,10 +177,9 @@ final class LogisticsQueryManager {
                 if (scheme == null || !(scheme.equalsIgnoreCase("https") || scheme.equalsIgnoreCase("http"))) {
                     return true;
                 }
-                // Block navigation to ad/download pages on public query channel
                 if (active && currentTask != null && currentTask.channel == CHANNEL_KUAIDI100) {
-                    String host = extractHost(request.getUrl().toString());
-                    if (!host.isEmpty() && !host.contains("kuaidi100")) {
+                    String hostName = extractHost(request.getUrl().toString());
+                    if (!hostName.isEmpty() && !hostName.contains("kuaidi100")) {
                         return true;
                     }
                 }
@@ -166,9 +190,22 @@ final class LogisticsQueryManager {
                     pageStarted = true;
                 }
             }
+            @Override public void onPageCommitVisible(WebView view, String url) {
+                if (active && currentTask != null && urlMatchesChannel(url, currentTask.channel)) {
+                    pageStarted = true;
+                    if (!paused) {
+                        handler.removeCallbacks(tick);
+                        handler.postDelayed(tick, 120L);
+                    }
+                }
+            }
             @Override public void onPageFinished(WebView view, String url) {
                 if (active && currentTask != null && urlMatchesChannel(url, currentTask.channel)) {
                     pageStarted = true;
+                    if (!paused) {
+                        handler.removeCallbacks(tick);
+                        handler.postDelayed(tick, 80L);
+                    }
                 }
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
@@ -199,16 +236,17 @@ final class LogisticsQueryManager {
     }
 
     boolean isBusy() {
-        return active || !queue.isEmpty();
+        return !activeHttpTokens.isEmpty() || active || !queue.isEmpty();
     }
 
     int pendingCount() {
-        return (active ? 1 : 0) + queue.size();
+        return activeHttpTokens.size() + (active ? 1 : 0) + queue.size();
     }
 
     boolean isQuerying(String waybill) {
         String normalized = normalizeWaybill(waybill);
         if (normalized.isEmpty()) return false;
+        if (activeHttpTokens.containsKey(normalized)) return true;
         if (currentTask != null && currentTask.waybill.equalsIgnoreCase(normalized)) return true;
         for (Task t : queue) {
             if (t.waybill.equalsIgnoreCase(normalized)) return true;
@@ -217,24 +255,33 @@ final class LogisticsQueryManager {
     }
 
     void enqueue(String waybill, String phone4, boolean allowTaobaoFallback) {
+        enqueue(waybill, phone4, "", allowTaobaoFallback);
+    }
+
+    void enqueue(String waybill, String phone4, String forcedComCode, boolean allowTaobaoFallback) {
         if (destroyed) return;
-        String normalized = normalizeWaybill(waybill);
+        final String normalized = normalizeWaybill(waybill);
         if (normalized.isEmpty()) return;
-        if (currentTask != null && currentTask.waybill.equalsIgnoreCase(normalized)) return;
-        for (Task existing : queue) {
-            if (existing.waybill.equalsIgnoreCase(normalized)) return;
+        if (isQuerying(normalized)) return;
+
+        final String cleanPhone4 = phone4 == null ? "" : phone4.replaceAll("\\D", "");
+        final String cleanCom = forcedComCode == null ? "" : forcedComCode.trim().toLowerCase(Locale.ROOT);
+        final int reqToken = httpSeq.incrementAndGet();
+        activeHttpTokens.put(normalized, reqToken);
+        if (listener != null) {
+            listener.onProgress(normalized, "正在高速查询物流轨迹…");
         }
-        Task task = new Task(normalized, phone4, allowTaobaoFallback);
-        queue.addLast(task);
-        if (listener != null && active) {
-            listener.onProgress(normalized, "排队等待刷新物流…");
+        try {
+            httpPool.execute(() -> runFastHttpLookup(normalized, cleanPhone4, cleanCom, allowTaobaoFallback, reqToken));
+        } catch (RuntimeException rejected) {
+            activeHttpTokens.remove(normalized, reqToken);
         }
-        if (!active) startNextTask();
     }
 
     void cancel(String waybill) {
         String normalized = normalizeWaybill(waybill);
         if (normalized.isEmpty()) return;
+        activeHttpTokens.remove(normalized);
         Iterator<Task> it = queue.iterator();
         while (it.hasNext()) {
             if (it.next().waybill.equalsIgnoreCase(normalized)) {
@@ -248,6 +295,247 @@ final class LogisticsQueryManager {
             handler.removeCallbacks(tick);
             web.stopLoading();
             startNextTask();
+        }
+    }
+
+    private boolean isTokenActive(String waybill, int reqToken) {
+        return !destroyed && Integer.valueOf(reqToken).equals(activeHttpTokens.get(waybill));
+    }
+
+    private void runFastHttpLookup(String waybill, String phone4, String forcedComCode,
+            boolean allowTaobaoFallback, int reqToken) {
+        boolean cleanEmptyFromServer = false;
+        boolean hadTransportOrChallengeError = false;
+        Result immediate = null;
+        try {
+            if (!isTokenActive(waybill, reqToken)) return;
+            java.util.Set<String> triedCodes = new java.util.HashSet<>();
+            int tried = 0;
+
+            // 0ms fast-path: if courier is already known (user-forced or reliable waybill prefix),
+            // hit m.kuaidi100.com/query immediately without paying the autoComNum RTT first.
+            String directCode = (forcedComCode != null && !forcedComCode.isEmpty())
+                ? forcedComCode
+                : LogisticsParser.guessComCodeByPrefix(waybill);
+            if (!directCode.isEmpty()) {
+                String directName = (forcedComCode != null && !forcedComCode.isEmpty())
+                    ? LogisticsParser.courierNameForCode(directCode)
+                    : LogisticsParser.guessCourierByPrefix(waybill);
+                triedCodes.add(directCode);
+                tried++;
+                HttpQueryOutcome directOutcome = queryKuaidi100Http(directCode, directName, waybill, phone4);
+                if (directOutcome.result != null) {
+                    immediate = directOutcome.result;
+                } else if (directOutcome.cleanEmpty) {
+                    cleanEmptyFromServer = true;
+                } else {
+                    hadTransportOrChallengeError = true;
+                }
+            }
+
+            if (immediate == null && isTokenActive(waybill, reqToken)) {
+                Map<String, String> candidates = resolveAutoComCouriers(waybill);
+                for (Map.Entry<String, String> entry : candidates.entrySet()) {
+                    if (!isTokenActive(waybill, reqToken) || tried >= 3) break;
+                    String comCode = entry.getKey();
+                    if (!triedCodes.add(comCode)) continue;
+                    tried++;
+                    HttpQueryOutcome outcome = queryKuaidi100Http(comCode, entry.getValue(), waybill, phone4);
+                    if (outcome.result != null) {
+                        immediate = outcome.result;
+                        break;
+                    }
+                    if (outcome.cleanEmpty) {
+                        cleanEmptyFromServer = true;
+                    } else {
+                        hadTransportOrChallengeError = true;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            hadTransportOrChallengeError = true;
+        }
+
+        final Result finalResult = immediate;
+        final boolean skipKuaidiWebView = cleanEmptyFromServer && !hadTransportOrChallengeError;
+        handler.post(() -> {
+            if (destroyed || !activeHttpTokens.remove(waybill, reqToken)) return;
+            if (finalResult != null) {
+                if (listener != null) listener.onFinished(finalResult);
+                return;
+            }
+            if (skipKuaidiWebView && !allowTaobaoFallback) {
+                if (listener != null) {
+                    listener.onFinished(Result.failed(waybill,
+                        "暂未查到该单号的物流轨迹（可能刚发货或快递公司不匹配，可点「换快递」重试）。"));
+                }
+                return;
+            }
+            int startChannel = skipKuaidiWebView ? CHANNEL_TAOBAO : CHANNEL_KUAIDI100;
+            enqueueWebViewFallback(waybill, phone4, forcedComCode, allowTaobaoFallback, startChannel,
+                skipKuaidiWebView ? "暂未查到该单号的物流轨迹（可能刚发货尚未揽收）。" : "");
+        });
+    }
+
+    private void enqueueWebViewFallback(String waybill, String phone4, String forcedComCode,
+            boolean allowTaobaoFallback, int startChannel, String primaryError) {
+        if (destroyed) return;
+        if (currentTask != null && currentTask.waybill.equalsIgnoreCase(waybill)) return;
+        for (Task existing : queue) {
+            if (existing.waybill.equalsIgnoreCase(waybill)) return;
+        }
+        Task task = new Task(waybill, phone4, forcedComCode, allowTaobaoFallback, startChannel);
+        task.primaryError = primaryError == null ? "" : primaryError;
+        queue.addLast(task);
+        if (listener != null && active) {
+            listener.onProgress(waybill, "排队等待深度查询物流…");
+        }
+        if (!active) startNextTask();
+    }
+
+    private Map<String, String> resolveAutoComCouriers(String waybill) {
+        Map<String, String> candidates = new LinkedHashMap<>();
+        String encoded = Uri.encode(waybill);
+        // Prefer same-host m.kuaidi100.com endpoint so TLS keep-alive socket is shared with /query.
+        String[] endpoints = {
+            "https://m.kuaidi100.com/apicenter/kdquerytools.do?method=autoComNum&text=" + encoded,
+            "https://www.kuaidi100.com/autonumber/autoComNum?text=" + encoded
+        };
+        for (String url : endpoints) {
+            try {
+                String body = httpGet(url, "https://m.kuaidi100.com/", 3500, 3800);
+                if (body == null || body.isEmpty()) continue;
+                JSONObject json = new JSONObject(body);
+                JSONArray auto = json.optJSONArray("auto");
+                if (auto != null) {
+                    for (int i = 0; i < auto.length() && candidates.size() < 4; i++) {
+                        JSONObject item = auto.optJSONObject(i);
+                        if (item == null) continue;
+                        String code = item.optString("comCode", "").trim();
+                        String name = item.optString("name", "").trim();
+                        if (!code.isEmpty() && !candidates.containsKey(code)) {
+                            candidates.put(code, name);
+                        }
+                    }
+                }
+                if (!candidates.isEmpty()) break;
+            } catch (Exception ignored) {}
+        }
+        return candidates;
+    }
+
+    private static final class HttpQueryOutcome {
+        final Result result;
+        final boolean cleanEmpty;
+
+        HttpQueryOutcome(Result result, boolean cleanEmpty) {
+            this.result = result;
+            this.cleanEmpty = cleanEmpty;
+        }
+    }
+
+    private HttpQueryOutcome queryKuaidi100Http(String comCode, String courierName, String waybill, String phone4) {
+        try {
+            String url = "https://m.kuaidi100.com/query?type=" + Uri.encode(comCode)
+                + "&postid=" + Uri.encode(waybill)
+                + "&id=1&valicode=&temp=" + Math.random()
+                + "&phone=" + Uri.encode(phone4 == null ? "" : phone4);
+            String referer = "https://m.kuaidi100.com/app/query/?nu=" + Uri.encode(waybill);
+            String body = httpGet(url, referer, 3500, 4500);
+            if (body == null || body.isEmpty()) {
+                return new HttpQueryOutcome(null, false);
+            }
+            JSONObject json = new JSONObject(body);
+            String status = json.optString("status", "");
+            if ("408".equals(status)) {
+                String label = courierName.isEmpty() ? LogisticsParser.guessCourierByPrefix(waybill) : courierName;
+                String msg = (phone4 != null && phone4.length() == 4)
+                    ? "手机号后4位校验未通过，请核对收件人手机尾号后重试。"
+                    : "该快递（如顺丰）需要提供收件人手机后4位才能查询物流。";
+                return new HttpQueryOutcome(Result.phoneTailRequired(waybill, label, msg), false);
+            }
+            if ("200".equals(status)) {
+                JSONArray arr = json.optJSONArray("data");
+                List<LogisticsParser.Node> nodes = new ArrayList<>();
+                if (arr != null) {
+                    for (int i = 0; i < arr.length() && i < 60; i++) {
+                        JSONObject item = arr.optJSONObject(i);
+                        if (item == null) continue;
+                        String tm = item.optString("ftime", item.optString("time", ""));
+                        String ctx = item.optString("context", "");
+                        if (!ctx.trim().isEmpty()) {
+                            nodes.add(new LogisticsParser.Node(tm, ctx));
+                        }
+                    }
+                }
+                String stateCode = json.optString("state", "");
+                boolean isFinish = "3".equals(stateCode) || "4".equals(stateCode);
+                LogisticsParser.Parsed parsed = LogisticsParser.parse(waybill, courierName, nodes, isFinish);
+                if (!parsed.nodes.isEmpty()) {
+                    return new HttpQueryOutcome(Result.found(parsed), false);
+                }
+                return new HttpQueryOutcome(null, true);
+            }
+            // Status 201 / 400 / 500 with explicit no-data message vs anti-bot/rate-limit
+            String msg = json.optString("message", "");
+            if ("201".equals(status) || msg.contains("查无结果") || msg.contains("暂无") || msg.contains("参数异常")) {
+                return new HttpQueryOutcome(null, true);
+            }
+            return new HttpQueryOutcome(null, false);
+        } catch (Exception ignored) {
+            return new HttpQueryOutcome(null, false);
+        }
+    }
+
+    private static String httpGet(String address, String referer, int connectTimeoutMs, int readTimeoutMs) throws IOException {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(address).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(connectTimeoutMs);
+            conn.setReadTimeout(readTimeoutMs);
+            conn.setRequestProperty("User-Agent", MOBILE_UA);
+            conn.setRequestProperty("Referer", referer);
+            conn.setRequestProperty("Accept", "application/json, text/plain, */*");
+            conn.setRequestProperty("X-Requested-With", "XMLHttpRequest");
+            conn.setRequestProperty("Accept-Encoding", "gzip");
+            try {
+                String cookie = CookieManager.getInstance().getCookie(address);
+                if (cookie != null && !cookie.isEmpty()) {
+                    conn.setRequestProperty("Cookie", cookie);
+                }
+            } catch (RuntimeException ignored) {}
+            int code = conn.getResponseCode();
+            try {
+                Map<String, List<String>> headers = conn.getHeaderFields();
+                if (headers != null) {
+                    for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+                        if ("Set-Cookie".equalsIgnoreCase(entry.getKey()) && entry.getValue() != null) {
+                            CookieManager cm = CookieManager.getInstance();
+                            for (String sc : entry.getValue()) {
+                                if (sc != null && !sc.isEmpty()) cm.setCookie(address, sc);
+                            }
+                        }
+                    }
+                }
+            } catch (RuntimeException ignored) {}
+            if (code != 200) return null;
+            InputStream raw = conn.getInputStream();
+            if ("gzip".equalsIgnoreCase(conn.getContentEncoding())) {
+                raw = new GZIPInputStream(raw);
+            }
+            try (InputStream in = raw; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    if (out.size() + n > 512 * 1024) return null;
+                    out.write(buf, 0, n);
+                }
+                return new String(out.toByteArray(), StandardCharsets.UTF_8);
+            }
+        } finally {
+            if (conn != null) conn.disconnect();
         }
     }
 
@@ -282,10 +570,11 @@ final class LogisticsQueryManager {
 
         String url;
         if (task.channel == CHANNEL_KUAIDI100) {
-            if (listener != null) listener.onProgress(task.waybill, "正在后台查询物流轨迹…");
-            url = "https://m.kuaidi100.com/app/query/?nu=" + Uri.encode(task.waybill);
+            if (listener != null) listener.onProgress(task.waybill, "正在通过网页通道深度查询物流…");
+            url = "https://m.kuaidi100.com/app/query/?nu=" + Uri.encode(task.waybill)
+                + (task.forcedComCode.isEmpty() ? "" : ("&com=" + Uri.encode(task.forcedComCode)));
         } else {
-            if (listener != null) listener.onProgress(task.waybill, "切换至官方查件通道补充查询…");
+            if (listener != null) listener.onProgress(task.waybill, "正在通过官方通道补充查询…");
             url = UrlPolicy.TAOBAO_ADD_PACKAGE_ENTRY;
         }
 
@@ -293,7 +582,7 @@ final class LogisticsQueryManager {
         if (!paused) web.onResume();
         web.stopLoading();
         web.loadUrl(url);
-        if (!paused) handler.postDelayed(tick, 900L);
+        if (!paused) handler.postDelayed(tick, 280L);
         else remainingDeadlineMs = task.channel == CHANNEL_KUAIDI100 ? KUAIDI100_TIMEOUT_MS : TAOBAO_TIMEOUT_MS;
     }
 
@@ -315,7 +604,7 @@ final class LogisticsQueryManager {
             deadline = SystemClock.elapsedRealtime() + (remainingDeadlineMs > 0 ? remainingDeadlineMs : fallbackMs);
             web.onResume();
             handler.removeCallbacks(tick);
-            handler.postDelayed(tick, 500L);
+            handler.postDelayed(tick, 400L);
         }
     }
 
@@ -330,7 +619,7 @@ final class LogisticsQueryManager {
             return;
         }
         if (!pageStarted && now - startedAt < PAGE_START_FALLBACK_MS) {
-            handler.postDelayed(tick, 450L);
+            handler.postDelayed(tick, 200L);
             return;
         }
         final int token = generation;
@@ -350,7 +639,7 @@ final class LogisticsQueryManager {
                 JSONObject data = parseJsObject(raw);
                 String stage = data.optString("stage");
                 if ("stale".equals(stage) || "blank".equals(stage)) {
-                    handler.postDelayed(tick, 500L);
+                    handler.postDelayed(tick, 220L);
                     return;
                 }
                 if ("captcha".equals(stage)) {
@@ -361,12 +650,12 @@ final class LogisticsQueryManager {
                     phoneSubmitted = true;
                     phoneSubmittedAt = SystemClock.elapsedRealtime();
                     if (listener != null) listener.onProgress(task.waybill, "已提交手机号后4位校验，等待轨迹返回…");
-                    handler.postDelayed(tick, 1200L);
+                    handler.postDelayed(tick, 500L);
                     return;
                 }
                 if ("needs-phone-tail".equals(stage)) {
-                    if (phoneSubmitted && SystemClock.elapsedRealtime() - phoneSubmittedAt < 2200L) {
-                        handler.postDelayed(tick, 600L);
+                    if (phoneSubmitted && SystemClock.elapsedRealtime() - phoneSubmittedAt < 1800L) {
+                        handler.postDelayed(tick, 240L);
                         return;
                     }
                     String courier = data.optString("courier", "");
@@ -411,9 +700,9 @@ final class LogisticsQueryManager {
                     failChannel(msg.isEmpty() ? "暂未查到该单号的物流轨迹（可能刚发货尚未揽收）。" : msg);
                     return;
                 }
-                handler.postDelayed(tick, 650L);
+                handler.postDelayed(tick, 240L);
             } catch (Exception ignored) {
-                handler.postDelayed(tick, 650L);
+                handler.postDelayed(tick, 240L);
             }
         });
     }
@@ -430,12 +719,12 @@ final class LogisticsQueryManager {
                 String extra = data.optString("extra", "");
 
                 if ("blank".equals(stage) || "stale".equals(stage) || !urlMatchesChannel(url, CHANNEL_TAOBAO)) {
-                    handler.postDelayed(tick, 500L);
+                    handler.postDelayed(tick, 220L);
                     return;
                 }
                 String combined = extra.isEmpty() ? text : (extra + "\n" + text);
                 long elapsed = taobaoSubmitted ? (SystemClock.elapsedRealtime() - taobaoSubmittedAt) : 0L;
-                boolean inputActive = "filled".equals(stage) || "submitted-just-now".equals(stage);
+                boolean inputActive = "filled".equals(stage) || "submitted-just-now".equals(stage) || "submitted-auto".equals(stage);
                 WaybillResultParser.Problem problem = WaybillResultParser.detectProblem(combined, url, taobaoSubmitted, elapsed);
 
                 if ("login".equals(stage) || (!inputActive && problem == WaybillResultParser.Problem.LOGIN_REQUIRED)
@@ -445,21 +734,20 @@ final class LogisticsQueryManager {
                 }
                 if (!taobaoSubmitted) {
                     if ("filled".equals(stage)) {
-                        handler.postDelayed(tick, 500L);
+                        handler.postDelayed(tick, 180L);
                         return;
                     }
-                    if ("submitted-just-now".equals(stage)) {
+                    if ("submitted-just-now".equals(stage) || "submitted-auto".equals(stage)) {
                         taobaoSubmitted = true;
                         taobaoSubmittedAt = SystemClock.elapsedRealtime();
-                        handler.postDelayed(tick, 950L);
+                        handler.postDelayed(tick, 320L);
                         return;
                     }
-                    handler.postDelayed(tick, 650L);
+                    handler.postDelayed(tick, 240L);
                     return;
                 }
 
-                // 1. Arrived at station with pickup code!
-                WaybillResultParser.Parsed arrived = WaybillResultParser.parse(combined, task.waybill, elapsed >= 750L);
+                WaybillResultParser.Parsed arrived = WaybillResultParser.parse(combined, task.waybill, elapsed >= 350L);
                 if (arrived != null) {
                     String station = arrived.station == null ? "" : arrived.station;
                     String summary = (station.isEmpty() ? "包裹已到站" : ("包裹已到达【" + station + "】"))
@@ -468,7 +756,6 @@ final class LogisticsQueryManager {
                         new LogisticsParser.Node("刚刚", summary));
                     LogisticsParser.Parsed parsed = LogisticsParser.parse(
                         task.waybill, arrived.courier, nodes, false);
-                    // Ensure pickupCode and station from official page are preserved
                     completeTask(Result.found(new LogisticsParser.Parsed(
                         parsed.waybill,
                         parsed.courier,
@@ -480,9 +767,8 @@ final class LogisticsQueryManager {
                     return;
                 }
 
-                // 2. Check structured timeline rows returned by school-search-ssr
                 JSONArray trackArr = data.optJSONArray("tracks");
-                if (trackArr != null && trackArr.length() > 0 && elapsed >= 900L) {
+                if (trackArr != null && trackArr.length() > 0 && elapsed >= 350L) {
                     List<LogisticsParser.Node> nodes = new ArrayList<>();
                     for (int i = 0; i < trackArr.length(); i++) {
                         JSONObject row = trackArr.optJSONObject(i);
@@ -498,7 +784,6 @@ final class LogisticsQueryManager {
                     }
                 }
 
-                // 3. Definitive official states without timeline
                 if (problem == WaybillResultParser.Problem.ALREADY_PICKED_UP) {
                     List<LogisticsParser.Node> nodes = Collections.singletonList(
                         new LogisticsParser.Node("最新", "官方页面显示该包裹已签收或已取走"));
@@ -515,9 +800,9 @@ final class LogisticsQueryManager {
                     failChannel("");
                     return;
                 }
-                handler.postDelayed(tick, 650L);
+                handler.postDelayed(tick, 240L);
             } catch (Exception ignored) {
-                handler.postDelayed(tick, 650L);
+                handler.postDelayed(tick, 240L);
             }
         });
     }
@@ -666,15 +951,25 @@ final class LogisticsQueryManager {
             + "var bodyText=(document.body?document.body.innerText:'').slice(0,12000);"
             + "if(!i)return JSON.stringify({stage:'missing',url:u,text:bodyText.slice(0,4000)});"
             + "var w=" + w + ",gen=" + g + ",root=document.documentElement;"
-            + "if(root.getAttribute('data-hc-lg-gen')!==gen){root.setAttribute('data-hc-lg-gen',gen);root.setAttribute('data-hc-lg','');}"
+            + "if(root.getAttribute('data-hc-lg-gen')!==gen){root.setAttribute('data-hc-lg-gen',gen);root.setAttribute('data-hc-lg','');root.setAttribute('data-hc-lg-wait','0');}"
             + "var st=HTMLInputElement.prototype,desc=Object.getOwnPropertyDescriptor(st,'value'),setter=desc&&desc.set;"
             + "function setVal(val){if(setter)setter.call(i,val);else i.value=val;i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));}"
             + "var s=root.getAttribute('data-hc-lg')||'';"
-            + "if(!s){i.focus();setVal(w);root.setAttribute('data-hc-lg','filled');return JSON.stringify({stage:'filled',url:u,text:bodyText});}"
+            + "if(!s){i.focus();setVal(w);root.setAttribute('data-hc-lg','filled');"
+            + " setTimeout(function(){try{if(root.getAttribute('data-hc-lg-gen')!==gen||root.getAttribute('data-hc-lg')==='submitted')return;"
+            + "  var b0=document.querySelector('[class*=\"loading--\"]');"
+            + "  if(b0&&(b0.textContent||'').indexOf('搜索并添加')>=0){b0.click();root.setAttribute('data-hc-lg','submitted');}"
+            + " }catch(ig){}},70);"
+            + " return JSON.stringify({stage:'filled',url:u,text:bodyText});}"
+            + "if(s==='submitted'){return JSON.stringify({stage:'submitted-auto',url:u,text:bodyText});}"
             + "if(s==='filled'){"
             + " var b=document.querySelector('[class*=\"loading--\"]');"
-            + " if(b&&(b.textContent||'').indexOf('搜索并添加')>=0){try{b.click();}catch(ig){}}"
-            + " else{i.focus();['keydown','keypress','keyup'].forEach(function(k){i.dispatchEvent(new KeyboardEvent(k,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true}));});}"
+            + " if(b&&(b.textContent||'').indexOf('搜索并添加')>=0){try{b.click();}catch(ig){}"
+            + "  root.setAttribute('data-hc-lg','submitted');return JSON.stringify({stage:'submitted-just-now',url:u,text:bodyText});}"
+            + " var wt=parseInt(root.getAttribute('data-hc-lg-wait')||'0',10)+1;"
+            + " root.setAttribute('data-hc-lg-wait',String(wt));"
+            + " if(wt<2)return JSON.stringify({stage:'filled',url:u,text:bodyText});"
+            + " i.focus();['keydown','keypress','keyup'].forEach(function(k){i.dispatchEvent(new KeyboardEvent(k,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true}));});"
             + " root.setAttribute('data-hc-lg','submitted');return JSON.stringify({stage:'submitted-just-now',url:u,text:bodyText});"
             + "}"
             + "return JSON.stringify({stage:'poll',url:u,text:bodyText});"
@@ -712,6 +1007,8 @@ final class LogisticsQueryManager {
         active = false;
         currentTask = null;
         queue.clear();
+        activeHttpTokens.clear();
+        httpPool.shutdownNow();
         generation++;
         handler.removeCallbacks(tick);
         if (web.getParent() != null) ((ViewGroup) web.getParent()).removeView(web);

@@ -112,9 +112,10 @@ final class WaybillQueryManager {
         }
     }
 
-    private static final long SINGLE_PLATFORM_TIMEOUT_MS = 22000L;
-    private static final long PAGE_START_FALLBACK_MS = 4500L;
+    private static final long SINGLE_PLATFORM_TIMEOUT_MS = 12000L;
+    private static final long PAGE_START_FALLBACK_MS = 2200L;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Context appContext;
     private final WebView web;
     private final Listener listener;
     private final Deque<Task> queue = new ArrayDeque<>();
@@ -124,10 +125,13 @@ final class WaybillQueryManager {
     private Task currentTask;
     private int generation;
     private boolean active, pageStarted, submitted, paused, destroyed;
+    private String prewarmedPlatform = "";
+    private boolean prewarmedClean;
     private long startedAt, deadline, submittedAt, remainingDeadlineMs;
     private String lastStage = "", lastUrl = "";
 
     WaybillQueryManager(Context context, FrameLayout host, Listener listener) {
+        this.appContext = context.getApplicationContext();
         this.listener = listener;
         String sameOrigin = "";
         try {
@@ -150,6 +154,8 @@ final class WaybillQueryManager {
         settings.setTextZoom(100);
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
+        settings.setLoadsImagesAutomatically(false);
+        settings.setBlockNetworkImage(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -180,10 +186,27 @@ final class WaybillQueryManager {
                     pageStarted = true;
                 }
             }
+            @Override public void onPageCommitVisible(WebView view, String url) {
+                if (active && currentTask != null && urlMatchesPlatform(url, currentTask.currentPlatform())) {
+                    pageStarted = true;
+                    if (!paused) {
+                        handler.removeCallbacks(tick);
+                        handler.postDelayed(tick, 120L);
+                    }
+                }
+            }
             @Override public void onPageFinished(WebView view, String url) {
+                if (!active && !prewarmedPlatform.isEmpty() && urlMatchesPlatform(url, prewarmedPlatform)
+                        && !isAuthRedirectUrl(url)) {
+                    prewarmedClean = true;
+                }
                 if (active && currentTask != null && urlMatchesPlatform(url, currentTask.currentPlatform())) {
                     pageStarted = true;
                     CookieManager.getInstance().flush();
+                    if (!paused) {
+                        handler.removeCallbacks(tick);
+                        handler.postDelayed(tick, 80L);
+                    }
                 }
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
@@ -262,7 +285,13 @@ final class WaybillQueryManager {
         } else if ("pdd".equals(requestedPlatform)) {
             platforms.add("pdd");
         } else {
-            if (preferPddFirst) {
+            boolean hasTb = hasTaobaoSession();
+            boolean hasPdd = hasPddSession();
+            if (hasTb && !hasPdd) {
+                platforms.add("taobao");
+            } else if (hasPdd && !hasTb) {
+                platforms.add("pdd");
+            } else if (preferPddFirst) {
                 platforms.add("pdd");
                 platforms.add("taobao");
             } else {
@@ -297,11 +326,61 @@ final class WaybillQueryManager {
         }
     }
 
+    private static boolean isAuthRedirectUrl(String url) {
+        if (url == null) return false;
+        String lower = url.toLowerCase(Locale.ROOT);
+        return lower.contains("/login") || lower.contains("login.") || lower.contains("passport") || lower.contains("signin");
+    }
+
+    /** Preloads the target official add-package page while the user types in the dialog. */
+    void prewarm(String requestedPlatform, boolean preferPddFirst) {
+        if (destroyed || active || paused || !queue.isEmpty()) return;
+        String target;
+        if ("pdd".equals(requestedPlatform)) {
+            target = "pdd";
+        } else if ("taobao".equals(requestedPlatform)) {
+            target = "taobao";
+        } else {
+            boolean hasTb = hasTaobaoSession();
+            boolean hasPdd = hasPddSession();
+            if (hasTb && !hasPdd) target = "taobao";
+            else if (hasPdd && !hasTb) target = "pdd";
+            else if (preferPddFirst) target = "pdd";
+            else if (hasTb) target = "taobao";
+            else return;
+        }
+        if (target.equals(prewarmedPlatform) && prewarmedClean && urlMatchesPlatform(web.getUrl(), target)) {
+            return;
+        }
+        prewarmedPlatform = target;
+        prewarmedClean = false;
+        String url = "pdd".equals(target)
+            ? "https://m.pinduoduo.net/mdkd/add-package"
+            : UrlPolicy.TAOBAO_ADD_PACKAGE_ENTRY;
+        web.setVisibility(View.VISIBLE);
+        web.onResume();
+        web.stopLoading();
+        web.loadUrl(url);
+    }
+
+    void clearPrewarm() {
+        prewarmedPlatform = "";
+        prewarmedClean = false;
+        if (!active && !destroyed) {
+            web.stopLoading();
+            web.loadUrl("about:blank");
+            web.setVisibility(View.INVISIBLE);
+            web.onPause();
+        }
+    }
+
     private void startNextTask() {
         if (destroyed) return;
         currentTask = queue.pollFirst();
         if (currentTask == null) {
             active = false;
+            prewarmedPlatform = "";
+            prewarmedClean = false;
             handler.removeCallbacks(tick);
             web.stopLoading();
             web.loadUrl("about:blank");
@@ -318,7 +397,6 @@ final class WaybillQueryManager {
         String platform = task.currentPlatform();
         generation++;
         active = true;
-        pageStarted = false;
         submitted = false;
         lastStage = "";
         lastUrl = "";
@@ -332,6 +410,24 @@ final class WaybillQueryManager {
             listener.onProgress(task.waybill, platform, prefix + label + "查询取件码…");
         }
         CookieManager.getInstance().flush();
+        // Reuse the clean prewarmed page if it is already loading or loaded for this platform!
+        boolean reusePrewarm = platform.equals(prewarmedPlatform) && urlMatchesPlatform(web.getUrl(), platform)
+            && !isAuthRedirectUrl(web.getUrl());
+        prewarmedPlatform = "";
+        if (reusePrewarm) {
+            pageStarted = prewarmedClean;
+            prewarmedClean = false;
+            web.setVisibility(View.VISIBLE);
+            if (!paused) {
+                web.onResume();
+                handler.postDelayed(tick, pageStarted ? 60L : 200L);
+            } else {
+                remainingDeadlineMs = SINGLE_PLATFORM_TIMEOUT_MS;
+            }
+            return;
+        }
+        prewarmedClean = false;
+        pageStarted = false;
         String url = "pdd".equals(platform)
             ? "https://m.pinduoduo.net/mdkd/add-package"
             : UrlPolicy.TAOBAO_ADD_PACKAGE_ENTRY;
@@ -339,8 +435,28 @@ final class WaybillQueryManager {
         if (!paused) web.onResume();
         web.stopLoading();
         web.loadUrl(url);
-        if (!paused) handler.postDelayed(tick, 800L);
+        if (!paused) handler.postDelayed(tick, 300L);
         else remainingDeadlineMs = SINGLE_PLATFORM_TIMEOUT_MS;
+    }
+
+    private static boolean hasTaobaoSession() {
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            return UrlPolicy.hasTaobaoSessionCookie(cm.getCookie("https://pages-fast.m.taobao.com"))
+                || UrlPolicy.hasTaobaoSessionCookie(cm.getCookie("https://m.taobao.com"))
+                || UrlPolicy.hasTaobaoSessionCookie(cm.getCookie("https://taobao.com"));
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean hasPddSession() {
+        try {
+            String header = CookieManager.getInstance().getCookie("https://m.pinduoduo.net");
+            return !UrlPolicy.extractCookieValue(header, "PDDAccessToken").isEmpty();
+        } catch (RuntimeException ignored) {
+            return false;
+        }
     }
 
     void pause() {
@@ -350,6 +466,8 @@ final class WaybillQueryManager {
         if (active) {
             remainingDeadlineMs = Math.max(4000L, deadline - SystemClock.elapsedRealtime());
             web.onPause();
+        } else if (!prewarmedPlatform.isEmpty()) {
+            clearPrewarm();
         }
     }
 
@@ -384,7 +502,7 @@ final class WaybillQueryManager {
             return;
         }
         if (!pageStarted && now - startedAt < PAGE_START_FALLBACK_MS) {
-            handler.postDelayed(tick, 450L);
+            handler.postDelayed(tick, 220L);
             return;
         }
         final int token = generation;
@@ -405,14 +523,15 @@ final class WaybillQueryManager {
 
                 // Ignore stale page from a previous attempt or about:blank until target platform loads.
                 if ("blank".equals(stage) || "stale".equals(stage) || !urlMatchesPlatform(url, platform)) {
-                    handler.postDelayed(tick, 500L);
+                    handler.postDelayed(tick, 220L);
                     return;
                 }
 
                 String combinedText = extra.isEmpty() ? text : (extra + "\n" + text);
                 long elapsedAfterSubmit = submitted ? (SystemClock.elapsedRealtime() - submittedAt) : 0L;
 
-                boolean inputActive = "filled".equals(stage) || "submitted-just-now".equals(stage);
+                boolean inputActive = "filled".equals(stage) || "submitted-just-now".equals(stage)
+                    || "submitted-auto".equals(stage);
                 WaybillResultParser.Problem problem = WaybillResultParser.detectProblem(
                     combinedText, url, submitted, elapsedAfterSubmit);
                 if ("login".equals(stage) || (!inputActive && problem == WaybillResultParser.Problem.LOGIN_REQUIRED)) {
@@ -430,7 +549,7 @@ final class WaybillQueryManager {
 
                 if (!submitted) {
                     if ("filled".equals(stage)) {
-                        handler.postDelayed(tick, 500L);
+                        handler.postDelayed(tick, 180L);
                         return;
                     }
                     if ("submitted-just-now".equals(stage)) {
@@ -440,15 +559,15 @@ final class WaybillQueryManager {
                             listener.onProgress(task.waybill, platform,
                                 "已提交单号，等待" + platformName(platform) + "返回取件码…");
                         }
-                        handler.postDelayed(tick, 900L);
+                        handler.postDelayed(tick, 350L);
                         return;
                     }
-                    handler.postDelayed(tick, 650L);
+                    handler.postDelayed(tick, 240L);
                     return;
                 }
 
                 WaybillResultParser.Parsed parsed = WaybillResultParser.parse(
-                    combinedText, task.waybill, elapsedAfterSubmit >= 750L);
+                    combinedText, task.waybill, elapsedAfterSubmit >= 350L);
                 if (parsed != null) {
                     completeTask(Result.found(platform, task.waybill, parsed.code,
                         parsed.station, parsed.courier, parsed.detail));
@@ -474,9 +593,9 @@ final class WaybillQueryManager {
                         WaybillResultParser.Problem.NOT_FOUND);
                     return;
                 }
-                handler.postDelayed(tick, 650L);
+                handler.postDelayed(tick, 240L);
             } catch (Exception ignored) {
-                handler.postDelayed(tick, 650L);
+                handler.postDelayed(tick, 240L);
             }
         });
     }
@@ -595,16 +714,25 @@ final class WaybillQueryManager {
             + "var bodyText=(document.body?document.body.innerText:'').slice(0,20000);"
             + "if(!i||(pdd&&!b))return JSON.stringify({stage:'missing',url:u,text:bodyText.slice(0,6000)});"
             + "var w=" + w + ",gen=" + g + ",root=document.documentElement;"
-            + "if(root.getAttribute('data-hc-wq-gen')!==gen){root.setAttribute('data-hc-wq-gen',gen);root.setAttribute('data-hc-wq','');}"
+            + "if(root.getAttribute('data-hc-wq-gen')!==gen){root.setAttribute('data-hc-wq-gen',gen);root.setAttribute('data-hc-wq','');root.setAttribute('data-hc-wq-wait','0');}"
             + "var st=i.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;"
             + "var desc=Object.getOwnPropertyDescriptor(st,'value'),setter=desc&&desc.set;"
             + "var s=root.getAttribute('data-hc-wq')||'';"
             + "function setVal(val){if(setter)setter.call(i,val);else i.value=val;i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));}"
-            + "if(!s){i.focus();setVal(w);root.setAttribute('data-hc-wq','filled');return JSON.stringify({stage:'filled',url:u,text:bodyText});}"
+            + "if(!s){i.focus();setVal(w);root.setAttribute('data-hc-wq','filled');"
+            + " if(tb){setTimeout(function(){if(root.getAttribute('data-hc-wq-gen')!==gen||root.getAttribute('data-hc-wq')!=='filled')return;"
+            + "  var tbBtn=findButton();if(tbBtn){try{tbBtn.click();root.setAttribute('data-hc-wq','submitted-auto');}catch(ig){}}},70);}"
+            + " else if(b){try{b.click();root.setAttribute('data-hc-wq','submitted');return JSON.stringify({stage:'submitted-just-now',url:u,text:bodyText});}catch(ig){}}"
+            + " return JSON.stringify({stage:'filled',url:u,text:bodyText});}"
+            + "if(s==='submitted-auto'){root.setAttribute('data-hc-wq','submitted');return JSON.stringify({stage:'submitted-just-now',url:u,text:bodyText});}"
             + "if(s==='filled'){if((i.value||'').replace(/\\s+/g,'').toUpperCase()!==w){setVal(w);return JSON.stringify({stage:'filled',url:u});}"
             + " if(tb){"
-            + "  var clicked=false;if(b){try{b.click();clicked=true;}catch(ig){}}"
-            + "  if(!clicked){i.focus();['keydown','keypress','keyup'].forEach(function(k){var ev=new KeyboardEvent(k,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true});i.dispatchEvent(ev);});}"
+            + "  if(b){try{b.click();}catch(ig){}"
+            + "   root.setAttribute('data-hc-wq','submitted');return JSON.stringify({stage:'submitted-just-now',url:u,text:bodyText});}"
+            + "  var wt=parseInt(root.getAttribute('data-hc-wq-wait')||'0',10)+1;"
+            + "  root.setAttribute('data-hc-wq-wait',String(wt));"
+            + "  if(wt<3)return JSON.stringify({stage:'filled',url:u,text:bodyText});"
+            + "  i.focus();['keydown','keypress','keyup'].forEach(function(k){var ev=new KeyboardEvent(k,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true});i.dispatchEvent(ev);});"
             + "  if(i.form){try{i.form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));}catch(ig){}}"
             + " }else if(b){b.click();}"
             + " root.setAttribute('data-hc-wq','submitted');return JSON.stringify({stage:'submitted-just-now',url:u,text:bodyText});}"
@@ -631,15 +759,41 @@ final class WaybillQueryManager {
             + "}catch(e){return JSON.stringify({stage:'error',url:'',extra:'',text:''});}})()";
     }
 
+    private java.io.File pddBundleDiskFile(String address) {
+        try {
+            java.io.File dir = new java.io.File(appContext.getCacheDir(), "pdd_wq_bundles_v1");
+            if (!dir.exists() && !dir.mkdirs()) return null;
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest((pddSameOriginScript.hashCode() + "|" + address).getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(64);
+            for (byte b : digest) hex.append(String.format(Locale.ROOT, "%02x", b));
+            return new java.io.File(dir, hex + ".js");
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     private byte[] loadPddAppBundle(String address) {
         byte[] cached = pddAppBundleCache.get(address);
         if (cached != null) return cached;
+        java.io.File disk = pddBundleDiskFile(address);
+        if (disk != null && disk.isFile() && disk.length() > 0 && disk.length() <= 6 * 1024 * 1024) {
+            try (java.io.FileInputStream in = new java.io.FileInputStream(disk);
+                 ByteArrayOutputStream out = new ByteArrayOutputStream((int) disk.length())) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                byte[] loaded = out.toByteArray();
+                pddAppBundleCache.put(address, loaded);
+                return loaded;
+            } catch (IOException ignored) {}
+        }
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(address).openConnection();
             conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(10000);
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(8000);
             conn.setRequestProperty("Accept-Encoding", "gzip");
             if (conn.getResponseCode() != 200) return null;
             String type = conn.getContentType();
@@ -658,6 +812,13 @@ final class WaybillQueryManager {
                 byte[] merged = out.toByteArray();
                 if (pddAppBundleCache.size() > 4) pddAppBundleCache.clear();
                 pddAppBundleCache.put(address, merged);
+                if (disk != null) {
+                    try {
+                        java.io.File tmp = new java.io.File(disk.getParentFile(), disk.getName() + ".tmp");
+                        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) { fos.write(merged); }
+                        if (!tmp.renameTo(disk)) tmp.delete();
+                    } catch (Exception ignored) {}
+                }
                 return merged;
             }
         } catch (IOException ignored) {

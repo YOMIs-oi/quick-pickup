@@ -71,6 +71,8 @@ public final class LogisticsParser {
 
     private static final Pattern PROMO_TRIGGER = Pattern.compile(
         "领券|优惠券|新人礼包|点击领取|扫码领|领红包|寄件立减|寄快递|下载APP|广告");
+    private static final Pattern NO_RESULT_PLACEHOLDER = Pattern.compile(
+        "^(?:查无结果|暂无结果|暂无物流信息|暂无轨迹|暂无相关物流|无物流信息|无结果|单号不存在|运单号不存在|单号异常|参数异常|快递公司参数异常.*|参数错误|请检查单号是否正确)[。.！!\\s]*$");
     private static final Pattern REAL_LOGISTICS_HINT = Pattern.compile(
         "揽收|转运|分拨|发往|离开|到达|派送|派件|驿站|快递柜|丰巢|签收|出库|取件|自提|网点|营业部|已发出|已打包|装车|卸车|扫描");
 
@@ -151,6 +153,7 @@ public final class LogisticsParser {
             String text = normalizeSpaces(node.text);
             String time = normalizeSpaces(node.time);
             if (text.isEmpty()) continue;
+            if (NO_RESULT_PLACEHOLDER.matcher(text).matches()) continue;
             if (PROMO_TRIGGER.matcher(text).find() && !REAL_LOGISTICS_HINT.matcher(text).find()) {
                 continue;
             }
@@ -273,13 +276,79 @@ public final class LogisticsParser {
         if (w.startsWith("YT")) return "圆通速递";
         if (w.startsWith("JT")) return "极兔速递";
         if (w.startsWith("JD")) return "京东物流";
-        if (w.startsWith("ZTO") || w.startsWith("78") && w.length() == 14) return "中通快递";
-        if (w.startsWith("STO") || w.startsWith("773") && w.length() == 15) return "申通快递";
-        if (w.startsWith("YD") || (w.startsWith("43") && w.length() == 15)) return "韵达快递";
+        if (w.startsWith("ZTO") || ((w.startsWith("78") || w.startsWith("75") || w.startsWith("73")) && w.length() == 14)) return "中通快递";
+        if (w.startsWith("STO") || (w.startsWith("77") && w.length() == 15)) return "申通快递";
+        if (w.startsWith("YD") || ((w.startsWith("43") || w.startsWith("46") || w.startsWith("31")) && w.length() == 15)) return "韵达快递";
         if (w.startsWith("DPK")) return "德邦快递";
         if (w.startsWith("EMS") || (w.matches("^E[A-Z]\\d{9}[A-Z]{2}$"))) return "EMS";
-        if (w.startsWith("98") && w.length() == 13) return "中国邮政";
+        if ((w.startsWith("98") || w.startsWith("97")) && w.length() == 13) return "中国邮政";
         return "";
+    }
+
+    /** Maps a waybill prefix to its kuaidi100 comCode for fast-path lookup fallback. */
+    public static String guessComCodeByPrefix(String waybill) {
+        if (waybill == null || waybill.isEmpty()) return "";
+        String w = waybill.toUpperCase(Locale.ROOT);
+        if (w.startsWith("SF")) return "shunfeng";
+        if (w.startsWith("YT")) return "yuantong";
+        if (w.startsWith("JT")) return "jtexpress";
+        if (w.startsWith("JD")) return "jd";
+        if (w.startsWith("ZTO") || ((w.startsWith("78") || w.startsWith("75") || w.startsWith("73")) && w.length() == 14)) return "zhongtong";
+        if (w.startsWith("STO") || (w.startsWith("77") && w.length() == 15)) return "shentong";
+        if (w.startsWith("YD") || ((w.startsWith("43") || w.startsWith("46") || w.startsWith("31")) && w.length() == 15)) return "yunda";
+        if (w.startsWith("DPK")) return "debangwuliu";
+        if (w.startsWith("EMS") || (w.matches("^E[A-Z]\\d{9}[A-Z]{2}$"))) return "ems";
+        if ((w.startsWith("98") || w.startsWith("97")) && w.length() == 13) return "youzhengguonei";
+        return "";
+    }
+
+    /** Common Chinese courier options for manual courier override: {comCode, displayName}. */
+    public static final String[][] COMMON_COURIERS = {
+        {"", "自动识别"},
+        {"shunfeng", "顺丰速运"},
+        {"yuantong", "圆通速递"},
+        {"zhongtong", "中通快递"},
+        {"shentong", "申通快递"},
+        {"yunda", "韵达快递"},
+        {"jtexpress", "极兔速递"},
+        {"jd", "京东物流"},
+        {"youzhengguonei", "中国邮政"},
+        {"ems", "EMS"},
+        {"debangwuliu", "德邦快递"},
+        {"cainiaosudi", "菜鸟速递"},
+        {"kuayue", "跨越速运"}
+    };
+
+    public static String courierNameForCode(String comCode) {
+        if (comCode == null || comCode.isEmpty()) return "";
+        for (String[] row : COMMON_COURIERS) {
+            if (row[0].equalsIgnoreCase(comCode)) return row[1];
+        }
+        return "";
+    }
+
+    /** Display sort priority for in-transit list: delivering first, picked-up sunk to bottom. */
+    public static int stateSortOrder(State state, boolean querying) {
+        if (querying) return 0;
+        if (state == null) return 3;
+        switch (state) {
+            case ARRIVED:
+            case DELIVERING: return 0;
+            case IN_TRANSIT: return 1;
+            case COLLECTED: return 2;
+            case PICKED_UP: return 4;
+            default: return 3;
+        }
+    }
+
+    /** Formats a compact relative update timestamp for transit cards. */
+    public static String formatRelativeTime(long updatedAtMs, long nowMs) {
+        if (updatedAtMs <= 0L) return "";
+        long diff = Math.max(0L, nowMs - updatedAtMs);
+        if (diff < 60_000L) return "刚刚更新";
+        if (diff < 3_600_000L) return (diff / 60_000L) + "分钟前更新";
+        if (diff < 86_400_000L) return (diff / 3_600_000L) + "小时前更新";
+        return (diff / 86_400_000L) + "天前更新";
     }
 
     private static String normalizeSpaces(String s) {

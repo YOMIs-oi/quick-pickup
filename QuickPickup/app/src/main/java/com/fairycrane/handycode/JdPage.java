@@ -68,8 +68,10 @@ final class JdPage extends FrameLayout {
     private boolean dark, paused = true, destroyed, prewarming, polling, inFlight, loading = true;
     private boolean dashboardMode;
     private Runnable onSettled;
+    private Runnable onOrdersChanged;
 
     void setOnSettled(Runnable listener) { onSettled = listener; }
+    void setOnOrdersChanged(Runnable listener) { onOrdersChanged = listener; }
 
     void setDashboardMode(boolean value) {
         dashboardMode = value;
@@ -105,6 +107,7 @@ final class JdPage extends FrameLayout {
                     || status.contains("待取") || status.contains("待自提") || status.contains("待提货");
                 if (code.isEmpty() && !arrived) continue;
                 String id = order.optString("id");
+                String waybill = order.optString("waybill");
                 String station = order.optString("station");
                 String name = order.optString("name", "京东订单");
                 String detail = order.optString("detail");
@@ -112,7 +115,9 @@ final class JdPage extends FrameLayout {
                 if (!name.isEmpty() && !summary.contains(name)) summary = summary.isEmpty() ? name : summary + " · " + name;
                 if (!detail.isEmpty() && !summary.contains(detail)) summary = summary.isEmpty() ? detail : summary + " · " + detail;
                 JSONObject item = new JSONObject();
-                item.put("key", "jd:" + (!id.isEmpty() ? id : code + "|" + station));
+                String key = !waybill.isEmpty() ? ("waybill:" + waybill)
+                    : ("jd:" + (!id.isEmpty() ? id : code + "|" + station));
+                item.put("key", key);
                 item.put("code", code);
                 item.put("station", station);
                 item.put("detail", summary);
@@ -141,11 +146,10 @@ final class JdPage extends FrameLayout {
             inFlight = false;
             beginLoading();
             web.loadUrl(JdUrlPolicy.ORDERS);
-        } else {
-            sample();
-            schedule();
-            armTimeout();
         }
+        sample();
+        schedule();
+        armTimeout();
     }
 
     boolean isShowingLoginOrError() {
@@ -269,7 +273,7 @@ final class JdPage extends FrameLayout {
         boolean wasSignedIn = identitySignedIn;
         identitySignedIn = identity.isSignedIn();
         session.accept(orderSignedIn || identitySignedIn);
-        if (!wasSignedIn && identitySignedIn && loginVisible) reload();
+        if (!wasSignedIn && identitySignedIn && (loginVisible || !orderSignedIn || !error.isEmpty())) reload();
         updatePresentation();
         checkSettled();
     }
@@ -385,7 +389,7 @@ final class JdPage extends FrameLayout {
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setSupportMultipleWindows(false);
         CookieManager.getInstance().setAcceptCookie(true);
-        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         WebView loginView = web;
         web.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onConsoleMessage(ConsoleMessage message) {
@@ -544,6 +548,7 @@ final class JdPage extends FrameLayout {
         removeCallbacks(timeout);
         if (changed) renderBody(true);
         updatePresentation();
+        if (onOrdersChanged != null) onOrdersChanged.run();
         checkSettled();
     }
 
