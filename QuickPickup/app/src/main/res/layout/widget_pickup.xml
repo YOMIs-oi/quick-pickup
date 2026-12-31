@@ -39,7 +39,7 @@
             android:paddingRight="8dp"
             android:paddingBottom="2dp"
             android:singleLine="true"
-            android:text="待取 0 件"
+            android:text="待取 2 件"
             android:textColor="@color/widget_accent"
             android:textSize="11sp"
             android:textStyle="bold" />
@@ -68,9 +68,10 @@
         android:ellipsize="end"
         android:paddingBottom="6dp"
         android:singleLine="true"
+        android:text="东区菜鸟驿站 1件 · 南门丰巢 1件"
         android:textColor="@color/widget_muted"
         android:textSize="11sp"
-        android:visibility="gone" />
+        android:visibility="visible" />
 
     <TextView
         android:id="@+id/widget_empty"
@@ -81,7 +82,7 @@
         android:text="暂无待取包裹 · 点此打开同步"
         android:textColor="@color/widget_muted"
         android:textSize="12sp"
-        android:visibility="visible" />
+        android:visibility="gone" />
 
     <LinearLayout
         android:id="@+id/widget_row_1"
@@ -95,13 +96,14 @@
         android:paddingTop="6dp"
         android:paddingRight="10dp"
         android:paddingBottom="6dp"
-        android:visibility="gone">
+        android:visibility="visible">
 
         <TextView
             android:id="@+id/widget_code_1"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:singleLine="true"
+            android:text="9-4-19041"
             android:textColor="@color/widget_accent"
             android:textSize="16sp"
             android:textStyle="bold" />
@@ -114,6 +116,7 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:singleLine="true"
+            android:text="东区菜鸟驿站"
             android:textColor="@color/widget_ink"
             android:textSize="12sp" />
     </LinearLayout>
@@ -130,13 +133,14 @@
         android:paddingTop="6dp"
         android:paddingRight="10dp"
         android:paddingBottom="6dp"
-        android:visibility="gone">
+        android:visibility="visible">
 
         <TextView
             android:id="@+id/widget_code_2"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:singleLine="true"
+            android:text="829146"
             android:textColor="@color/widget_accent"
             android:textSize="16sp"
             android:textStyle="bold" />
@@ -149,6 +153,7 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:singleLine="true"
+            android:text="南门丰巢快递柜"
             android:textColor="@color/widget_ink"
             android:textSize="12sp" />
     </LinearLayout>

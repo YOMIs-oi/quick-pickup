@@ -1,6 +1,6 @@
 {
   "name": "quick-pickup",
-  "version": "0.17.0-quick22",
+  "version": "0.17.1-quick23",
   "private": true,
   "type": "module",
   "scripts": {

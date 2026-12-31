@@ -867,7 +867,11 @@ final class ParcelCoordinator {
             repo.snapshots.isEmpty(), initialLoadSettled, host.anyPlatformSignedIn(),
             searchQuery, undoText,
             filteredMerged, filteredQuerying, filteredPending, displayTransit, repo.expandedTransitWaybills);
-        PickupWidgetProvider.updateFromParcels(activity, allMerged);
+        int activeTransitCount = 0;
+        for (ParcelModels.TransitParcel tp : repo.transitParcels) {
+            if (tp != null && tp.safeState() != LogisticsParser.State.PICKED_UP) activeTransitCount++;
+        }
+        PickupWidgetProvider.updateFromParcels(activity, allMerged, activeTransitCount);
         if (signature.equals(parcelListSignature)) return;
         parcelListSignature = signature;
 

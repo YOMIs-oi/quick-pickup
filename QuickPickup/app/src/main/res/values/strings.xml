@@ -6,5 +6,8 @@
     <string name="shortcut_jd">京东身份码</string>
     <string name="shortcut_my_codes">我的身份码</string>
     <string name="my_codes_title">我的身份码</string>
-    <string name="widget_name">取件快码 · 待取包裹</string>
+    <string name="widget_name">取件快码 · 4×2 完整卡</string>
+    <string name="widget_name_2x2">取件快码 · 2×2 方卡</string>
+    <string name="widget_name_2x1">取件快码 · 2×1 横条</string>
+    <string name="widget_name_1x2">取件快码 · 1×2 竖条</string>
 </resources>

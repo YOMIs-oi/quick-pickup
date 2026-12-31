@@ -201,6 +201,12 @@
 - 新增 `SwipeActionRow.java` 并升级 `ParcelCardRenderer.java`：实现左滑快捷操作（待取「已取/删除」、在途「刷新/删除」，与 `PullRefreshScrollView` 纵向滚动安全隔离）及按键值比对的局部平滑复用（`reconcileRows` 禁用 `DISAPPEARING` 防 `LayoutTransition` 重排崩溃）。
 - `AndroidManifest.xml`：新增按需运行时权限 `CAMERA`（`camera` 硬件标记为可选）与 `POST_NOTIFICATIONS`，注册不导出的 `BarcodeScannerActivity` 与受 `BIND_JOB_SERVICE` 保护的 `TransitMonitorJobService`。版本升至 `0.17.0-quick22`（64）。
 
+## 1.17 多尺寸自适应桌面小组件（0.17.1-quick23）
+
+- 升级 `PickupWidgetProvider.java` 为多尺寸基类，并新增 `PickupWidget2x2Provider.java`、`PickupWidget2x1Provider.java`、`PickupWidget1x2Provider.java` 三个独立小组件入口（桌面小组件面板可直接选择 `4×2`、`2×2`、`2×1`、`1×2`）。
+- 新增 `res/layout/widget_pickup_2x2.xml`、`widget_pickup_2x1.xml`、`widget_pickup_1x2.xml` 及对应 `res/xml/pickup_widget_*_info.xml`（均配置 `targetCellWidth/Height`、`minResizeWidth/Height` 与 `previewLayout`，同时为 `widget_pickup.xml` 补齐预览示例数据）。
+- 实现 `onAppWidgetOptionsChanged` + 屏幕方向感知的 `resolveSizeMode()`（竖屏读取 `MIN_WIDTH × MAX_HEIGHT`、横屏读取 `MAX_WIDTH × MIN_HEIGHT`，避免部分桌面将 2 行小组件误判为 `2×1`），支持拖拽缩放自动切换最合适版式；`pushWidgetViews()` 与 `ACTION_WIDGET_REFRESH` 一键刷新统一同步全部 4 种小组件并加 `AtomicBoolean` 防并发连点重入；`updateFromParcels()` 同步写入未签收在途件数，零新增权限。版本升至 `0.17.1-quick23`（65）。
+
 ## 2. 主界面与快捷入口
 
 修改 `MainActivity.java`：
@@ -212,7 +218,7 @@
 
 修改 `AndroidManifest.xml` / `strings.xml` / `xml/shortcuts.xml` / `drawable/ic_my_codes.xml` / `styles.xml`：
 
-- `applicationId` 仍为 `com.fairycrane.handycode`，当前版本为 `0.17.0-quick22`（64），应用名改为“取件快码”；
+- `applicationId` 仍为 `com.fairycrane.handycode`，当前版本为 `0.17.1-quick23`（65），应用名改为“取件快码”；
 - 注册两个 `exported=false` 的内部 Activity；
 - 静态快捷方式从 2 个补全为 5 个：菜鸟、淘宝、拼多多、京东、我的身份码；前四个仍复用 `MainActivity` 的 `provider` extra，我的身份码使用 `open_my_codes=1` 字符串 extra（避免 AAPT 对 shortcut `<extra android:valueType>` 的枚举校验问题）。
 

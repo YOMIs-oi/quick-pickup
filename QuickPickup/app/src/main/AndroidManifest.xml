@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.fairycrane.handycode" android:versionCode="64" android:versionName="0.17.0-quick22">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.fairycrane.handycode" android:versionCode="65" android:versionName="0.17.1-quick23">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
@@ -27,6 +27,24 @@
                 <action android:name="com.fairycrane.handycode.ACTION_WIDGET_REFRESH" />
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/pickup_widget_info" />
+        </receiver>
+        <receiver android:name=".PickupWidget2x2Provider" android:exported="true" android:label="@string/widget_name_2x2">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/pickup_widget_2x2_info" />
+        </receiver>
+        <receiver android:name=".PickupWidget2x1Provider" android:exported="true" android:label="@string/widget_name_2x1">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/pickup_widget_2x1_info" />
+        </receiver>
+        <receiver android:name=".PickupWidget1x2Provider" android:exported="true" android:label="@string/widget_name_1x2">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/pickup_widget_1x2_info" />
         </receiver>
     </application>
 </manifest>

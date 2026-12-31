@@ -7,6 +7,8 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.os.Bundle;
 import android.view.View;
 import android.widget.RemoteViews;
 import java.util.Calendar;
@@ -14,27 +16,60 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Lightweight zero-permission home screen widget displaying pending pickup count,
- * station-group summary, top pickup codes, and a one-tap fast refresh trigger.
+ * Adaptive multi-size home screen widget supporting 4x2, 2x2, 2x1 (horizontal bar),
+ * and 1x2 (vertical pill) layouts with automatic resize adaptation and one-tap refresh.
  */
-public final class PickupWidgetProvider extends AppWidgetProvider {
+public class PickupWidgetProvider extends AppWidgetProvider {
     static final String ACTION_WIDGET_REFRESH = "com.fairycrane.handycode.ACTION_WIDGET_REFRESH";
+    static final int MODE_4X2 = 0;
+    static final int MODE_2X2 = 1;
+    static final int MODE_2X1 = 2;
+    static final int MODE_1X2 = 3;
+
     private static final String PREF_UI = "ui_state";
     private static final String KEY_WIDGET_CACHE = "widget_parcels_cache";
+    private static final AtomicBoolean REFRESHING = new AtomicBoolean(false);
     private static final int[] ROW_IDS = {R.id.widget_row_1, R.id.widget_row_2, R.id.widget_row_3};
     private static final int[] CODE_IDS = {R.id.widget_code_1, R.id.widget_code_2, R.id.widget_code_3};
     private static final int[] STATION_IDS = {R.id.widget_station_1, R.id.widget_station_2, R.id.widget_station_3};
 
+    private static final Class<?>[] ALL_PROVIDERS = {
+        PickupWidgetProvider.class,
+        PickupWidget2x2Provider.class,
+        PickupWidget2x1Provider.class,
+        PickupWidget1x2Provider.class
+    };
+
+    private static final int[] ALL_DEFAULT_MODES = {
+        MODE_4X2,
+        MODE_2X2,
+        MODE_2X1,
+        MODE_1X2
+    };
+
+    protected int defaultSizeMode() {
+        return MODE_4X2;
+    }
+
     @Override public void onUpdate(Context context, AppWidgetManager appWidgetManager, int[] appWidgetIds) {
         if (appWidgetIds == null || appWidgetIds.length == 0) return;
-        RemoteViews views = buildRemoteViews(context, false);
         for (int appWidgetId : appWidgetIds) {
-            appWidgetManager.updateAppWidget(appWidgetId, views);
+            Bundle opts = appWidgetManager.getAppWidgetOptions(appWidgetId);
+            int mode = resolveSizeMode(context, opts, defaultSizeMode());
+            appWidgetManager.updateAppWidget(appWidgetId, buildRemoteViews(context, mode, false));
         }
+    }
+
+    @Override public void onAppWidgetOptionsChanged(Context context, AppWidgetManager appWidgetManager,
+            int appWidgetId, Bundle newOptions) {
+        super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions);
+        int mode = resolveSizeMode(context, newOptions, defaultSizeMode());
+        appWidgetManager.updateAppWidget(appWidgetId, buildRemoteViews(context, mode, false));
     }
 
     @Override public void onReceive(Context context, Intent intent) {
@@ -45,7 +80,30 @@ public final class PickupWidgetProvider extends AppWidgetProvider {
         }
     }
 
+    static int resolveSizeMode(Context context, Bundle options, int fallbackMode) {
+        if (options == null) return fallbackMode;
+        int minW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0);
+        int maxW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 0);
+        int minH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0);
+        int maxH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0);
+        boolean landscape = context != null
+            && context.getResources() != null
+            && context.getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        int activeW = landscape ? (maxW > 0 ? maxW : minW) : (minW > 0 ? minW : maxW);
+        int activeH = landscape ? (minH > 0 ? minH : maxH) : (maxH > 0 ? maxH : minH);
+        return resolveSizeModeDp(activeW, activeH, fallbackMode);
+    }
+
+    static int resolveSizeModeDp(int widthDp, int heightDp, int fallbackMode) {
+        if (widthDp <= 0 || heightDp <= 0) return fallbackMode;
+        if (heightDp < 115) return MODE_2X1;
+        if (widthDp < 115) return MODE_1X2;
+        if (widthDp < 235) return MODE_2X2;
+        return MODE_4X2;
+    }
+
     private void handleOneTapRefresh(Context context) {
+        if (!REFRESHING.compareAndSet(false, true)) return;
         final Context appCtx = context.getApplicationContext();
         pushWidgetViews(appCtx, true);
         final PendingResult pending = goAsync();
@@ -89,10 +147,11 @@ public final class PickupWidgetProvider extends AppWidgetProvider {
                     repo.saveManualQueries();
                     mergeManualIntoWidgetCache(appCtx, repo);
                 } else {
-                    touchWidgetTimestamp(appCtx, repo.transitParcels.size());
+                    touchWidgetTimestamp(appCtx, countActiveTransit(repo.transitParcels));
                 }
             } catch (Exception ignored) {
             } finally {
+                REFRESHING.set(false);
                 pushWidgetViews(appCtx, false);
                 if (pending != null) {
                     try { pending.finish(); } catch (Exception ignored) {}
@@ -101,6 +160,15 @@ public final class PickupWidgetProvider extends AppWidgetProvider {
         }, "widget-refresh");
         worker.setDaemon(true);
         worker.start();
+    }
+
+    private static int countActiveTransit(List<ParcelModels.TransitParcel> list) {
+        if (list == null) return 0;
+        int n = 0;
+        for (ParcelModels.TransitParcel tp : list) {
+            if (tp != null && tp.safeState() != LogisticsParser.State.PICKED_UP) n++;
+        }
+        return n;
     }
 
     static void notifyManualArrived(Context context, ParcelRepository repo) {
@@ -143,7 +211,7 @@ public final class PickupWidgetProvider extends AppWidgetProvider {
             obj.put("total", Math.max(prevTotal, Math.max(mergedItems.length(), newlyAdded)));
             obj.put("items", mergedItems);
             obj.put("updatedAt", System.currentTimeMillis());
-            obj.put("transitCount", repo.transitParcels.size());
+            obj.put("transitCount", countActiveTransit(repo.transitParcels));
             prefs.edit().putString(KEY_WIDGET_CACHE, obj.toString()).apply();
         } catch (Exception ignored) {}
     }
@@ -159,14 +227,14 @@ public final class PickupWidgetProvider extends AppWidgetProvider {
         } catch (Exception ignored) {}
     }
 
-    static void updateFromParcels(Context context, List<PickupEntry> parcels) {
+    static void updateFromParcels(Context context, List<PickupEntry> parcels, int activeTransitCount) {
         if (context == null) return;
         try {
             JSONObject payload = new JSONObject();
             int total = parcels == null ? 0 : parcels.size();
             payload.put("total", total);
+            payload.put("transitCount", Math.max(0, activeTransitCount));
 
-            // Build concise station grouping summary (e.g. "菜鸟驿站 2件 · 丰巢 1件")
             LinkedHashMap<String, Integer> stationCounts = new LinkedHashMap<>();
             JSONArray items = new JSONArray();
             if (parcels != null) {
@@ -204,7 +272,6 @@ public final class PickupWidgetProvider extends AppWidgetProvider {
                 try {
                     JSONObject prevObj = new JSONObject(previous);
                     prevObj.remove("updatedAt");
-                    prevObj.remove("transitCount");
                     if (compareKey.equals(prevObj.toString())) return;
                 } catch (Exception ignored) {}
             }
@@ -218,11 +285,16 @@ public final class PickupWidgetProvider extends AppWidgetProvider {
         try {
             AppWidgetManager manager = AppWidgetManager.getInstance(context);
             if (manager == null) return;
-            ComponentName component = new ComponentName(context, PickupWidgetProvider.class);
-            int[] ids = manager.getAppWidgetIds(component);
-            if (ids != null && ids.length > 0) {
-                RemoteViews views = buildRemoteViews(context, refreshing);
-                manager.updateAppWidget(ids, views);
+            for (int i = 0; i < ALL_PROVIDERS.length; i++) {
+                ComponentName component = new ComponentName(context, ALL_PROVIDERS[i]);
+                int[] ids = manager.getAppWidgetIds(component);
+                if (ids == null || ids.length == 0) continue;
+                int fallbackMode = ALL_DEFAULT_MODES[i];
+                for (int id : ids) {
+                    Bundle opts = manager.getAppWidgetOptions(id);
+                    int mode = resolveSizeMode(context, opts, fallbackMode);
+                    manager.updateAppWidget(id, buildRemoteViews(context, mode, refreshing));
+                }
             }
         } catch (Exception ignored) {}
     }
@@ -242,8 +314,32 @@ public final class PickupWidgetProvider extends AppWidgetProvider {
             c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE));
     }
 
-    private static RemoteViews buildRemoteViews(Context context, boolean refreshing) {
-        RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_pickup);
+    private static final class WidgetData {
+        int total;
+        int transitCount;
+        long updatedAt;
+        String stationSummary = "";
+        JSONArray items;
+    }
+
+    private static WidgetData loadWidgetData(Context context) {
+        WidgetData data = new WidgetData();
+        try {
+            String raw = context.getSharedPreferences(PREF_UI, Context.MODE_PRIVATE)
+                .getString(KEY_WIDGET_CACHE, "");
+            if (!raw.isEmpty()) {
+                JSONObject obj = new JSONObject(raw);
+                data.total = obj.optInt("total", 0);
+                data.transitCount = obj.optInt("transitCount", 0);
+                data.updatedAt = obj.optLong("updatedAt", 0L);
+                data.stationSummary = obj.optString("stationSummary", "");
+                data.items = obj.optJSONArray("items");
+            }
+        } catch (Exception ignored) {}
+        return data;
+    }
+
+    private static void bindCommonClicks(Context context, RemoteViews views) {
         Intent launch = new Intent(context, MainActivity.class);
         launch.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent openPi = PendingIntent.getActivity(
@@ -255,31 +351,107 @@ public final class PickupWidgetProvider extends AppWidgetProvider {
         PendingIntent refreshPi = PendingIntent.getBroadcast(
             context, 1, refreshIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         views.setOnClickPendingIntent(R.id.widget_refresh, refreshPi);
-        views.setTextViewText(R.id.widget_refresh, refreshing ? "刷新中" : "刷新");
+    }
 
-        int total = 0;
-        int transitCount = 0;
-        long updatedAt = 0L;
-        String stationSummary = "";
-        JSONArray items = null;
-        try {
-            String raw = context.getSharedPreferences(PREF_UI, Context.MODE_PRIVATE)
-                .getString(KEY_WIDGET_CACHE, "");
-            if (!raw.isEmpty()) {
-                JSONObject obj = new JSONObject(raw);
-                total = obj.optInt("total", 0);
-                transitCount = obj.optInt("transitCount", 0);
-                updatedAt = obj.optLong("updatedAt", 0L);
-                stationSummary = obj.optString("stationSummary", "");
-                items = obj.optJSONArray("items");
+    private static RemoteViews buildRemoteViews(Context context, int mode, boolean refreshing) {
+        WidgetData data = loadWidgetData(context);
+        if (mode == MODE_2X1) return build2x1Views(context, data, refreshing);
+        if (mode == MODE_1X2) return build1x2Views(context, data, refreshing);
+        if (mode == MODE_2X2) return build2x2Views(context, data, refreshing);
+        return build4x2Views(context, data, refreshing);
+    }
+
+    private static RemoteViews build2x1Views(Context context, WidgetData data, boolean refreshing) {
+        RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_pickup_2x1);
+        bindCommonClicks(context, views);
+        views.setTextViewText(R.id.widget_refresh, refreshing ? "…" : "↻");
+
+        int shown = data.items == null ? 0 : data.items.length();
+        if (shown > 0) {
+            JSONObject first = data.items.optJSONObject(0);
+            String code = first == null ? "待查看" : first.optString("code", "待查看");
+            String station = first == null ? "" : first.optString("station", "");
+            views.setTextViewText(R.id.widget_count, data.total + "件");
+            views.setTextViewText(R.id.widget_station_1, station.isEmpty() ? "待取包裹" : station);
+            views.setTextViewText(R.id.widget_code_1, code);
+        } else {
+            views.setTextViewText(R.id.widget_count, "0件");
+            String clock = formatClock(data.updatedAt);
+            views.setTextViewText(R.id.widget_station_1,
+                data.transitCount > 0 ? ("在途 " + data.transitCount + " 件") : (clock.isEmpty() ? "点此同步" : (clock + " 更新")));
+            views.setTextViewText(R.id.widget_code_1, "暂无待取");
+        }
+        return views;
+    }
+
+    private static RemoteViews build1x2Views(Context context, WidgetData data, boolean refreshing) {
+        RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_pickup_1x2);
+        bindCommonClicks(context, views);
+        views.setTextViewText(R.id.widget_refresh, refreshing ? "刷新中" : "↻ 刷新");
+
+        int shown = data.items == null ? 0 : data.items.length();
+        if (shown > 0) {
+            JSONObject first = data.items.optJSONObject(0);
+            String code = first == null ? "待查看" : first.optString("code", "待查看");
+            String station = first == null ? "" : first.optString("station", "");
+            views.setTextViewText(R.id.widget_count, "待取 " + data.total);
+            views.setTextViewText(R.id.widget_code_1, code);
+            views.setTextViewText(R.id.widget_station_1, station.isEmpty() ? "取件快码" : shortenStation(station));
+        } else {
+            views.setTextViewText(R.id.widget_count, "无待取");
+            views.setTextViewText(R.id.widget_code_1, data.transitCount > 0 ? String.valueOf(data.transitCount) : "0");
+            views.setTextViewText(R.id.widget_station_1, data.transitCount > 0 ? "在途件" : "点此同步");
+        }
+        return views;
+    }
+
+    private static RemoteViews build2x2Views(Context context, WidgetData data, boolean refreshing) {
+        RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_pickup_2x2);
+        bindCommonClicks(context, views);
+        views.setTextViewText(R.id.widget_refresh, refreshing ? "…" : "↻");
+        views.setTextViewText(R.id.widget_count, "待取 " + data.total + " 件");
+
+        int shown = data.items == null ? 0 : Math.min(2, data.items.length());
+        views.setViewVisibility(R.id.widget_empty, shown == 0 ? View.VISIBLE : View.GONE);
+        if (shown == 0) {
+            views.setTextViewText(R.id.widget_empty,
+                data.transitCount > 0 ? ("暂无待取包裹\n在途追踪 " + data.transitCount + " 件") : "暂无待取包裹\n点此打开同步");
+        }
+        for (int i = 0; i < 2; i++) {
+            if (i < shown) {
+                JSONObject item = data.items.optJSONObject(i);
+                String code = item == null ? "" : item.optString("code", "");
+                String station = item == null ? "" : item.optString("station", "");
+                views.setViewVisibility(ROW_IDS[i], View.VISIBLE);
+                views.setTextViewText(CODE_IDS[i], code);
+                views.setTextViewText(STATION_IDS[i], station);
+            } else {
+                views.setViewVisibility(ROW_IDS[i], View.GONE);
             }
-        } catch (Exception ignored) {}
+        }
+        String clock = formatClock(data.updatedAt);
+        String foot;
+        if (data.total > 2) {
+            foot = "+" + (data.total - 2) + " 件" + (clock.isEmpty() ? "" : (" · " + clock));
+        } else if (!clock.isEmpty()) {
+            foot = clock + " 更新";
+        } else {
+            foot = "点此查看";
+        }
+        views.setTextViewText(R.id.widget_stations, foot);
+        return views;
+    }
 
-        views.setTextViewText(R.id.widget_count, "待取 " + total + " 件");
-        String clock = formatClock(updatedAt);
+    private static RemoteViews build4x2Views(Context context, WidgetData data, boolean refreshing) {
+        RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_pickup);
+        bindCommonClicks(context, views);
+        views.setTextViewText(R.id.widget_refresh, refreshing ? "刷新中" : "刷新");
+        views.setTextViewText(R.id.widget_count, "待取 " + data.total + " 件");
+
+        String clock = formatClock(data.updatedAt);
         StringBuilder subLine = new StringBuilder();
-        if (!stationSummary.isEmpty()) subLine.append(stationSummary);
-        else if (transitCount > 0) subLine.append("在途追踪 ").append(transitCount).append(" 件");
+        if (!data.stationSummary.isEmpty()) subLine.append(data.stationSummary);
+        else if (data.transitCount > 0) subLine.append("在途追踪 ").append(data.transitCount).append(" 件");
         if (!clock.isEmpty()) {
             if (subLine.length() > 0) subLine.append(" · ");
             subLine.append(clock).append(" 更新");
@@ -291,12 +463,12 @@ public final class PickupWidgetProvider extends AppWidgetProvider {
             views.setViewVisibility(R.id.widget_stations, View.GONE);
         }
 
-        int shown = items == null ? 0 : Math.min(3, items.length());
+        int shown = data.items == null ? 0 : Math.min(3, data.items.length());
         views.setViewVisibility(R.id.widget_empty, shown == 0 ? View.VISIBLE : View.GONE);
 
         for (int i = 0; i < 3; i++) {
             if (i < shown) {
-                JSONObject item = items.optJSONObject(i);
+                JSONObject item = data.items.optJSONObject(i);
                 String code = item == null ? "" : item.optString("code", "");
                 String station = item == null ? "" : item.optString("station", "");
                 views.setViewVisibility(ROW_IDS[i], View.VISIBLE);
@@ -307,9 +479,9 @@ public final class PickupWidgetProvider extends AppWidgetProvider {
             }
         }
 
-        if (total > 3) {
+        if (data.total > 3) {
             views.setViewVisibility(R.id.widget_more, View.VISIBLE);
-            views.setTextViewText(R.id.widget_more, "还有 " + (total - 3) + " 个待取包裹 · 点此查看 ›");
+            views.setTextViewText(R.id.widget_more, "还有 " + (data.total - 3) + " 个待取包裹 · 点此查看 ›");
         } else {
             views.setViewVisibility(R.id.widget_more, View.GONE);
         }
