@@ -156,7 +156,7 @@ public final class MainActivity extends Activity {
     private final Runnable initialLoadTimer = this::markInitialLoadSettled;
     private final Runnable refreshIndicatorReset = this::resetRefreshIndicator;
     private boolean parcelPolling, fullPageMode, zoomPolling, zoomCheckPending, zoomExpanded;
-    private boolean initialLoadSettled, manualRefreshing;
+    private boolean initialLoadSettled, manualRefreshing, batchEnqueuing;
     private String parcelListSignature = "";
     private int parcelRefreshGeneration;
     private static final int DASH_TAB_PICKUP = 0, DASH_TAB_TRANSIT = 1;
@@ -1479,43 +1479,54 @@ public final class MainActivity extends Activity {
         if (pddPage != null) pddPage.refreshDashboardParcels(selected == TAB_PDD);
         if (jdPage != null) jdPage.refreshFromDashboard(selected == TAB_JD);
 
-        // Re-query any active pending/in-transit manual pickup queries
+        // Re-query any active pending/in-transit manual pickup queries (snapshot to avoid re-entrant mutation)
         boolean queuedAny = false;
-        if (waybillQueryManager != null) {
-            for (ManualQuery q : manualQueries) {
-                if (q.code.isEmpty()
-                        && !ManualQuery.STATUS_QUERYING.equals(q.status)
-                        && !ManualQuery.STATUS_PICKED_UP.equals(q.status)
-                        && !ManualQuery.STATUS_PHONE_VERIFY.equals(q.status)) {
-                    q.status = ManualQuery.STATUS_QUERYING;
-                    q.statusMessage = "正在重新后台查询取件码…";
+        batchEnqueuing = true;
+        try {
+            if (waybillQueryManager != null) {
+                java.util.List<ManualQuery> manualBatch = new java.util.ArrayList<>();
+                for (ManualQuery q : new java.util.ArrayList<>(manualQueries)) {
+                    if (q.code.isEmpty()
+                            && !ManualQuery.STATUS_QUERYING.equals(q.status)
+                            && !ManualQuery.STATUS_PICKED_UP.equals(q.status)
+                            && !ManualQuery.STATUS_PHONE_VERIFY.equals(q.status)) {
+                        q.status = ManualQuery.STATUS_QUERYING;
+                        q.statusMessage = "正在重新后台查询取件码…";
+                        manualBatch.add(q);
+                    }
+                }
+                for (ManualQuery q : manualBatch) {
                     waybillQueryManager.enqueue(q.platform, q.waybill, preferPddFirst());
                     queuedAny = true;
                 }
             }
-        }
 
-        // Refresh all active (non-picked-up) in-transit parcels in the background
-        if (logisticsQueryManager != null) {
-            int transitQueued = 0;
-            for (TransitParcel tp : transitParcels) {
-                if (tp.querying || tp.state == LogisticsParser.State.PICKED_UP) continue;
-                if (tp.needsPhoneTail && tp.phone4.length() != 4) continue;
-                tp.querying = true;
-                tp.statusMessage = transitQueued < 5 ? "正在高速刷新物流轨迹…" : "排队等待刷新物流…";
-                logisticsQueryManager.enqueue(tp.waybill, tp.phone4, tp.comCode, canUseTaobaoFallback());
-                transitQueued++;
-                queuedAny = true;
-            }
-            if (transitQueued > 0) {
-                lastTransitAutoRefreshAt = System.currentTimeMillis();
-                getSharedPreferences(PREF_UI, MODE_PRIVATE).edit()
-                    .putLong(KEY_LAST_TRANSIT_AUTO_REFRESH, lastTransitAutoRefreshAt).apply();
-                if (activeDashboardTab == DASH_TAB_TRANSIT) {
-                    android.widget.Toast.makeText(this,
-                        "正在后台刷新 " + transitQueued + " 个在途包裹…", android.widget.Toast.LENGTH_SHORT).show();
+            // Refresh all active (non-picked-up) in-transit parcels in the background
+            if (logisticsQueryManager != null) {
+                java.util.List<TransitParcel> transitBatch = new java.util.ArrayList<>();
+                for (TransitParcel tp : new java.util.ArrayList<>(transitParcels)) {
+                    if (tp.querying || tp.state == LogisticsParser.State.PICKED_UP) continue;
+                    if (tp.needsPhoneTail && tp.phone4.length() != 4) continue;
+                    tp.querying = true;
+                    tp.statusMessage = transitBatch.size() < 5 ? "正在高速刷新物流轨迹…" : "排队等待刷新物流…";
+                    transitBatch.add(tp);
+                }
+                for (TransitParcel tp : transitBatch) {
+                    logisticsQueryManager.enqueue(tp.waybill, tp.phone4, tp.comCode, canUseTaobaoFallback());
+                    queuedAny = true;
+                }
+                if (!transitBatch.isEmpty()) {
+                    lastTransitAutoRefreshAt = System.currentTimeMillis();
+                    getSharedPreferences(PREF_UI, MODE_PRIVATE).edit()
+                        .putLong(KEY_LAST_TRANSIT_AUTO_REFRESH, lastTransitAutoRefreshAt).apply();
+                    if (activeDashboardTab == DASH_TAB_TRANSIT) {
+                        android.widget.Toast.makeText(this,
+                            "正在后台刷新 " + transitBatch.size() + " 个在途包裹…", android.widget.Toast.LENGTH_SHORT).show();
+                    }
                 }
             }
+        } finally {
+            batchEnqueuing = false;
         }
 
         if (queuedAny) {
@@ -2026,6 +2037,7 @@ public final class MainActivity extends Activity {
         if (item == null) return;
         item.status = ManualQuery.STATUS_QUERYING;
         item.statusMessage = statusText;
+        if (batchEnqueuing) return;
         parcelListSignature = "";
         renderParcelList();
     }
@@ -2251,32 +2263,41 @@ public final class MainActivity extends Activity {
         if (logisticsQueryManager == null || transitParcels.isEmpty()) return;
         long now = System.currentTimeMillis();
         if (now - lastTransitAutoRefreshAt < TRANSIT_AUTO_REFRESH_COOLDOWN_MS) return;
-        int queued = 0;
-        for (TransitParcel tp : transitParcels) {
+        java.util.List<TransitParcel> batch = new java.util.ArrayList<>();
+        for (TransitParcel tp : new java.util.ArrayList<>(transitParcels)) {
             if (tp.querying || tp.state == LogisticsParser.State.PICKED_UP) continue;
             if (tp.needsPhoneTail && tp.phone4.length() != 4) continue;
             tp.querying = true;
-            tp.statusMessage = "正在静默刷新最新物流…";
-            logisticsQueryManager.enqueue(tp.waybill, tp.phone4, tp.comCode, canUseTaobaoFallback());
-            queued++;
+            tp.statusMessage = batch.size() < 5 ? "正在静默刷新最新物流…" : "排队等待刷新物流…";
+            batch.add(tp);
         }
-        if (queued > 0) {
-            lastTransitAutoRefreshAt = now;
-            getSharedPreferences(PREF_UI, MODE_PRIVATE).edit()
-                .putLong(KEY_LAST_TRANSIT_AUTO_REFRESH, lastTransitAutoRefreshAt).apply();
-            parcelListSignature = "";
-            renderParcelList();
+        if (batch.isEmpty()) return;
+        lastTransitAutoRefreshAt = now;
+        getSharedPreferences(PREF_UI, MODE_PRIVATE).edit()
+            .putLong(KEY_LAST_TRANSIT_AUTO_REFRESH, lastTransitAutoRefreshAt).apply();
+        batchEnqueuing = true;
+        try {
+            for (TransitParcel tp : batch) {
+                logisticsQueryManager.enqueue(tp.waybill, tp.phone4, tp.comCode, canUseTaobaoFallback());
+            }
+        } finally {
+            batchEnqueuing = false;
         }
+        parcelListSignature = "";
+        renderParcelList();
     }
 
-    private void sortTransitParcels() {
-        if (transitParcels.size() <= 1) return;
-        java.util.Collections.sort(transitParcels, (a, b) -> {
+    /** Returns a sorted display snapshot without mutating transitParcels during render. */
+    private java.util.List<TransitParcel> sortedTransitParcels() {
+        java.util.List<TransitParcel> copy = new java.util.ArrayList<>(transitParcels);
+        if (copy.size() <= 1) return copy;
+        java.util.Collections.sort(copy, (a, b) -> {
             int pa = LogisticsParser.stateSortOrder(a.state, a.querying);
             int pb = LogisticsParser.stateSortOrder(b.state, b.querying);
             if (pa != pb) return Integer.compare(pa, pb);
             return Long.compare(b.updatedAt, a.updatedAt);
         });
+        return copy;
     }
 
     private boolean canUseTaobaoFallback() {
@@ -2337,6 +2358,7 @@ public final class MainActivity extends Activity {
         if (tp == null) return;
         tp.querying = true;
         tp.statusMessage = statusText;
+        if (batchEnqueuing) return;
         parcelListSignature = "";
         renderParcelList();
     }
@@ -2622,7 +2644,8 @@ public final class MainActivity extends Activity {
     }
 
     private String parcelSignature(java.util.List<PickupEntry> merged,
-            java.util.List<ManualQuery> querying, java.util.List<ManualQuery> pending) {
+            java.util.List<ManualQuery> querying, java.util.List<ManualQuery> pending,
+            java.util.List<TransitParcel> displayTransit) {
         StringBuilder signature = new StringBuilder(isDark() ? "dark:" : "light:");
         signature.append("tab=").append(activeDashboardTab).append('|')
             .append(parcelSnapshots.isEmpty()).append('|')
@@ -2643,9 +2666,10 @@ public final class MainActivity extends Activity {
                     .append('\u0001').append(q.status).append('\u0001').append(q.statusMessage).append('\u0002');
             }
         } else {
-            for (TransitParcel tp : transitParcels) {
+            for (TransitParcel tp : displayTransit) {
+                LogisticsParser.State st = tp.state == null ? LogisticsParser.State.UNKNOWN : tp.state;
                 signature.append("T:").append(tp.waybill).append('\u0001').append(tp.courier)
-                    .append('\u0001').append(tp.note).append('\u0001').append(tp.state.name())
+                    .append('\u0001').append(tp.note).append('\u0001').append(st.name())
                     .append('\u0001').append(tp.querying).append('\u0001').append(tp.needsPhoneTail)
                     .append('\u0001').append(tp.statusMessage).append('\u0001').append(tp.nodes.size())
                     .append('\u0001').append(tp.nodes.isEmpty() ? "" : tp.nodes.get(0).text)
@@ -2715,10 +2739,10 @@ public final class MainActivity extends Activity {
             }
         }
 
-        if (activeDashboardTab == DASH_TAB_TRANSIT) {
-            sortTransitParcels();
-        }
-        String signature = parcelSignature(merged, querying, pending);
+        java.util.List<TransitParcel> displayTransit = activeDashboardTab == DASH_TAB_TRANSIT
+            ? sortedTransitParcels()
+            : java.util.Collections.emptyList();
+        String signature = parcelSignature(merged, querying, pending, displayTransit);
         PickupWidgetProvider.updateFromParcels(this, merged);
         if (signature.equals(parcelListSignature)) return;
         parcelListSignature = signature;
@@ -2777,11 +2801,11 @@ public final class MainActivity extends Activity {
             footLp.topMargin = dp(2);
             parcelList.addView(footnote, footLp);
         } else {
-            if (transitVisible == 0) {
+            if (displayTransit.isEmpty()) {
                 parcelList.addView(buildEmptyTransitState(dark), new LinearLayout.LayoutParams(-1, -2));
             } else {
                 int pickedUpCount = 0;
-                for (TransitParcel tp : transitParcels) {
+                for (TransitParcel tp : displayTransit) {
                     if (tp.state == LogisticsParser.State.PICKED_UP) pickedUpCount++;
                     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
                     lp.bottomMargin = dp(10);
@@ -2906,6 +2930,7 @@ public final class MainActivity extends Activity {
     }
 
     private LinearLayout transitParcelCard(TransitParcel tp, boolean dark) {
+        LogisticsParser.State stState = tp.state == null ? LogisticsParser.State.UNKNOWN : tp.state;
         int accent;
         String badgeText;
         if (tp.querying) {
@@ -2915,8 +2940,8 @@ public final class MainActivity extends Activity {
             accent = AppTheme.accentText(dark);
             badgeText = "需手机后4位";
         } else {
-            accent = AppTheme.transitAccent(tp.state, dark);
-            badgeText = tp.state.label;
+            accent = AppTheme.transitAccent(stState, dark);
+            badgeText = stState.label;
         }
         boolean expanded = expandedTransitWaybills.contains(tp.waybill);
 

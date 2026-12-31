@@ -269,7 +269,9 @@ final class LogisticsQueryManager {
         final int reqToken = httpSeq.incrementAndGet();
         activeHttpTokens.put(normalized, reqToken);
         if (listener != null) {
-            listener.onProgress(normalized, "正在高速查询物流轨迹…");
+            listener.onProgress(normalized, activeHttpTokens.size() <= 5
+                ? "正在高速查询物流轨迹…"
+                : "排队等待查询物流…");
         }
         try {
             httpPool.execute(() -> runFastHttpLookup(normalized, cleanPhone4, cleanCom, allowTaobaoFallback, reqToken));

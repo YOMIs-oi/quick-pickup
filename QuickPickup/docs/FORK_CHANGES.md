@@ -180,6 +180,11 @@
 - `WaybillResultParser.java`：将未到站/已签收/手机核验快速识别窗口从 1.2s 收紧至 0.9s，无结果快速失败窗口从 1.6s 收紧至 1.2s。
 - `MainActivity.java`：在 `showAddWaybillDialog()` 接入预热与关闭释放、登出清理预热；缩短标签错峰预热与手动刷新后的首次轮询延迟。版本升至 `0.15.1-quick19`（61）。
 
+## 1.14 修复点击在途物流/刷新闪退（0.15.2-quick20）
+
+- `MainActivity.java`：修复切换到「在途物流」或刷新在途列表时触发 `ConcurrentModificationException` 闪退的问题——`renderParcelList()` 改为基于只读排序副本 `sortedTransitParcels()` 渲染，不再原地排序 `transitParcels`；`maybeAutoRefreshTransit()` 与 `refreshAllParcels()` 改为先构建快照批次再入队，并通过 `batchEnqueuing` 合并为单次 UI 重绘；补充空状态判空防御。
+- `LogisticsQueryManager.java`：按当前并发池容量（5 路）准确回报「正在高速查询物流轨迹…」/「排队等待查询物流…」。版本升至 `0.15.2-quick20`（62）。
+
 ## 2. 主界面与快捷入口
 
 修改 `MainActivity.java`：
@@ -191,7 +196,7 @@
 
 修改 `AndroidManifest.xml` / `strings.xml` / `xml/shortcuts.xml` / `drawable/ic_my_codes.xml` / `styles.xml`：
 
-- `applicationId` 仍为 `com.fairycrane.handycode`，当前版本为 `0.15.1-quick19`（61），应用名改为“取件快码”；
+- `applicationId` 仍为 `com.fairycrane.handycode`，当前版本为 `0.15.2-quick20`（62），应用名改为“取件快码”；
 - 注册两个 `exported=false` 的内部 Activity；
 - 静态快捷方式从 2 个补全为 5 个：菜鸟、淘宝、拼多多、京东、我的身份码；前四个仍复用 `MainActivity` 的 `provider` extra，我的身份码使用 `open_my_codes=1` 字符串 extra（避免 AAPT 对 shortcut `<extra android:valueType>` 的枚举校验问题）。
 
