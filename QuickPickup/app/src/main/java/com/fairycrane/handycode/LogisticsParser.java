@@ -341,6 +341,14 @@ public final class LogisticsParser {
         }
     }
 
+    /** Threshold for flagging an in-transit parcel as stalled (48 hours without updates). */
+    public static final long STALLED_THRESHOLD_MS = 48L * 3_600_000L;
+
+    private static final Pattern FULL_TS = Pattern.compile(
+        "(\\d{4})[-/.](\\d{1,2})[-/.](\\d{1,2})\\s+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?");
+    private static final Pattern SHORT_TS = Pattern.compile(
+        "(?<!\\d)(\\d{1,2})[-/.](\\d{1,2})\\s+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?");
+
     /** Formats a compact relative update timestamp for transit cards. */
     public static String formatRelativeTime(long updatedAtMs, long nowMs) {
         if (updatedAtMs <= 0L) return "";
@@ -349,6 +357,73 @@ public final class LogisticsParser {
         if (diff < 3_600_000L) return (diff / 60_000L) + "分钟前更新";
         if (diff < 86_400_000L) return (diff / 3_600_000L) + "小时前更新";
         return (diff / 86_400_000L) + "天前更新";
+    }
+
+    /** Parses a courier trace timestamp string into epoch milliseconds, or -1 if unparseable. */
+    public static long parseNodeTimestampMs(String timeStr, long nowMs) {
+        if (timeStr == null || timeStr.trim().isEmpty()) return -1L;
+        java.util.Calendar cal = java.util.Calendar.getInstance();
+        cal.setTimeInMillis(nowMs > 0L ? nowMs : System.currentTimeMillis());
+        Matcher full = FULL_TS.matcher(timeStr);
+        if (full.find()) {
+            try {
+                int y = Integer.parseInt(full.group(1));
+                int mo = Integer.parseInt(full.group(2));
+                int d = Integer.parseInt(full.group(3));
+                int h = Integer.parseInt(full.group(4));
+                int mi = Integer.parseInt(full.group(5));
+                int s = full.group(6) != null ? Integer.parseInt(full.group(6)) : 0;
+                if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 59) return -1L;
+                cal.set(y, mo - 1, d, h, mi, s);
+                cal.set(java.util.Calendar.MILLISECOND, 0);
+                return cal.getTimeInMillis();
+            } catch (NumberFormatException ignored) {
+                return -1L;
+            }
+        }
+        Matcher shortM = SHORT_TS.matcher(timeStr);
+        if (shortM.find()) {
+            try {
+                int y = cal.get(java.util.Calendar.YEAR);
+                int mo = Integer.parseInt(shortM.group(1));
+                int d = Integer.parseInt(shortM.group(2));
+                int h = Integer.parseInt(shortM.group(3));
+                int mi = Integer.parseInt(shortM.group(4));
+                int s = shortM.group(5) != null ? Integer.parseInt(shortM.group(5)) : 0;
+                if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 59) return -1L;
+                cal.set(y, mo - 1, d, h, mi, s);
+                cal.set(java.util.Calendar.MILLISECOND, 0);
+                long ts = cal.getTimeInMillis();
+                if (nowMs > 0L && ts - nowMs > 7L * 86_400_000L) {
+                    cal.set(java.util.Calendar.YEAR, y - 1);
+                    ts = cal.getTimeInMillis();
+                }
+                return ts;
+            } catch (NumberFormatException ignored) {
+                return -1L;
+            }
+        }
+        return -1L;
+    }
+
+    /** Returns hours since the latest trace update when >=48h stalled, or 0 if not stalled. */
+    public static int stalledHours(State state, String latestNodeTime, long nowMs) {
+        if (state != State.COLLECTED && state != State.IN_TRANSIT && state != State.DELIVERING) {
+            return 0;
+        }
+        long ts = parseNodeTimestampMs(latestNodeTime, nowMs);
+        if (ts <= 0L || nowMs <= ts) return 0;
+        long elapsed = nowMs - ts;
+        if (elapsed < STALLED_THRESHOLD_MS) return 0;
+        return (int) Math.min(9999L, elapsed / 3_600_000L);
+    }
+
+    /** Formats a short warning badge when an active parcel has no new movement for >=48h. */
+    public static String formatStalledLabel(State state, String latestNodeTime, long nowMs) {
+        int hours = stalledHours(state, latestNodeTime, nowMs);
+        if (hours <= 0) return "";
+        if (hours >= 72) return "停滞 " + (hours / 24) + "天";
+        return "停滞 " + hours + "h";
     }
 
     private static String normalizeSpaces(String s) {

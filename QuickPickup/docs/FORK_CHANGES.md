@@ -180,10 +180,26 @@
 - `WaybillResultParser.java`：将未到站/已签收/手机核验快速识别窗口从 1.2s 收紧至 0.9s，无结果快速失败窗口从 1.6s 收紧至 1.2s。
 - `MainActivity.java`：在 `showAddWaybillDialog()` 接入预热与关闭释放、登出清理预热；缩短标签错峰预热与手动刷新后的首次轮询延迟。版本升至 `0.15.1-quick19`（61）。
 
-## 1.14 修复点击在途物流/刷新闪退（0.15.2-quick20）
+## 1.14 修复点击在途物流/刷新闪退与主类模块化拆分（0.15.2-quick20+）
 
-- `MainActivity.java`：修复切换到「在途物流」或刷新在途列表时触发 `ConcurrentModificationException` 闪退的问题——`renderParcelList()` 改为基于只读排序副本 `sortedTransitParcels()` 渲染，不再原地排序 `transitParcels`；`maybeAutoRefreshTransit()` 与 `refreshAllParcels()` 改为先构建快照批次再入队，并通过 `batchEnqueuing` 合并为单次 UI 重绘；补充空状态判空防御。
-- `LogisticsQueryManager.java`：按当前并发池容量（5 路）准确回报「正在高速查询物流轨迹…」/「排队等待查询物流…」。版本升至 `0.15.2-quick20`（62）。
+- `MainActivity.java`：修复切换到「在途物流」或刷新在途列表时触发 `ConcurrentModificationException` 闪退的问题；随后将包裹领域模型、持久化仓库、卡片渲染与原生弹窗从 `MainActivity.java`（5,012 行 → 3,323 行，净减 1,689 行）拆分为 5 个独立模块，上游淘宝/拼多多/京东/菜鸟页面宿主逻辑零改动。
+- 新增 `UiStyle.java`（共享轻量 View/Drawable 样式工具）、`ParcelModels.java`（纯 Java `ManualQuery` / `TransitParcel` 与只读排序）、`ParcelRepository.java`（本地快照与 `SharedPreferences` JSON 持久化/去重合并）、`ParcelCardRenderer.java`（待取/驿站分组/在途时间轴纯只读渲染层）、`ParcelDialogs.java`（添加包裹/大字出示/备注/尾号/换快递/删除确认弹窗）。
+- 新增 `tests/ParcelModelsTest.java` 并接入 `build-android.ps1`，在 JVM 上回归验证只读排序不触发 `ConcurrentModificationException`、空状态防御与查找逻辑。
+- `LogisticsQueryManager.java`：按当前并发池容量（5 路）准确回报「正在高速查询物流轨迹…」/「排队等待查询物流…」。
+
+## 1.15 阶段 A+B 架构解耦与全量升级（0.16.0-quick21）
+
+- 完整拆分 `MainActivity.java`（5,012 行 → ~900 有效行）：新增 `TaobaoHost.java`（封装淘宝 WebView、合并投影、登录门禁、弹窗与错误面板）与 `ParcelCoordinator.java`（编排包裹查询队列、到站流转、标记已取+撤销、实时搜索筛选与备份导入导出），配合 `UiStyle` / `ParcelModels` / `ParcelRepository` / `ParcelCardRenderer` / `ParcelDialogs` 实现四平台完全对称。
+- `ParcelRepository.java` & `ParcelModels.java`：新增 7 天 TTL 已取归档表、零权限 SAF JSON 备份导出/安全合并导入与关键词过滤，补齐 `ParcelModelsTest.java` 单测。
+- `LogisticsParser.java` & `LogisticsQueryManager.java`：新增 >48 小时停滞检测（含 `LogisticsParserTest.java` 单测）、纯数字单号 `ExecutorCompletionService` 双候选并发竞速、细粒度错误分类，以及供桌面小组件复用的静态 `fastHttpProbe()`。
+- `PickupWidgetProvider.java` & `widget_pickup.xml`：新增驿站分组摘要、更新时间与 `ACTION_WIDGET_REFRESH` 一键刷新（`goAsync()` 轻量后台探测在途更新并保留官方缓存）。版本升至 `0.16.0-quick21`（63）。
+
+## 1.16 阶段 C：后台到站通知、摄像头扫条码与左滑局部平滑更新（0.17.0-quick22）
+
+- 新增 `TransitMonitorJobService.java` 与 `ArrivalNotifier.java`：使用系统原生 `JobScheduler`（30 分钟周期，有在途包裹时自动调度、清空时自动取消）与 `NotificationChannel` 实现到站系统通知（按单号去重，支持 Android 13+ `POST_NOTIFICATIONS` 按需授权与弹窗开关）。
+- 新增 `BarcodeDecoder.java`、`BarcodeScannerActivity.java` 与 `tests/BarcodeDecoderTest.java`：零依赖纯 Java Code 128（A/B/C，含 mod-103 校验）与 Code 39 多角度条码解码器 + 原生 `Camera2` 实时取景（含手电筒与防权限弹窗死循环保护），接入「＋ 添加」弹窗「扫码」按钮。
+- 新增 `SwipeActionRow.java` 并升级 `ParcelCardRenderer.java`：实现左滑快捷操作（待取「已取/删除」、在途「刷新/删除」，与 `PullRefreshScrollView` 纵向滚动安全隔离）及按键值比对的局部平滑复用（`reconcileRows` 禁用 `DISAPPEARING` 防 `LayoutTransition` 重排崩溃）。
+- `AndroidManifest.xml`：新增按需运行时权限 `CAMERA`（`camera` 硬件标记为可选）与 `POST_NOTIFICATIONS`，注册不导出的 `BarcodeScannerActivity` 与受 `BIND_JOB_SERVICE` 保护的 `TransitMonitorJobService`。版本升至 `0.17.0-quick22`（64）。
 
 ## 2. 主界面与快捷入口
 
@@ -196,7 +212,7 @@
 
 修改 `AndroidManifest.xml` / `strings.xml` / `xml/shortcuts.xml` / `drawable/ic_my_codes.xml` / `styles.xml`：
 
-- `applicationId` 仍为 `com.fairycrane.handycode`，当前版本为 `0.15.2-quick20`（62），应用名改为“取件快码”；
+- `applicationId` 仍为 `com.fairycrane.handycode`，当前版本为 `0.17.0-quick22`（64），应用名改为“取件快码”；
 - 注册两个 `exported=false` 的内部 Activity；
 - 静态快捷方式从 2 个补全为 5 个：菜鸟、淘宝、拼多多、京东、我的身份码；前四个仍复用 `MainActivity` 的 `provider` extra，我的身份码使用 `open_my_codes=1` 字符串 extra（避免 AAPT 对 shortcut `<extra android:valueType>` 的枚举校验问题）。
 

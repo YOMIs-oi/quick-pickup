@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.fairycrane.handycode" android:versionCode="62" android:versionName="0.15.2-quick20">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.fairycrane.handycode" android:versionCode="64" android:versionName="0.17.0-quick22">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <queries>
         <package android:name="com.xunmeng.pinduoduo" />
         <package android:name="com.jingdong.app.mall" />
@@ -9,6 +12,8 @@
     <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:theme="@style/AppTheme" android:debuggable="false" android:allowBackup="false" android:fullBackupContent="false" android:usesCleartextTraffic="false" android:supportsRtl="true">
         <activity android:name=".CustomIdentityActivity" android:exported="false" android:label="@string/my_codes_title" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".CustomCodeViewerActivity" android:exported="false" android:label="@string/my_codes_title" android:theme="@style/ViewerTheme" />
+        <activity android:name=".BarcodeScannerActivity" android:exported="false" android:label="扫描快递条形码" android:screenOrientation="portrait" />
+        <service android:name=".TransitMonitorJobService" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
         <activity android:name=".MainActivity" android:exported="true" android:configChanges="uiMode" android:windowSoftInputMode="adjustNothing">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -19,6 +24,7 @@
         <receiver android:name=".PickupWidgetProvider" android:exported="true" android:label="@string/widget_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.fairycrane.handycode.ACTION_WIDGET_REFRESH" />
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/pickup_widget_info" />
         </receiver>

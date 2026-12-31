@@ -125,7 +125,8 @@ final class LogisticsQueryManager {
         "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final ExecutorService httpPool = Executors.newFixedThreadPool(5);
+    private final ExecutorService httpPool = Executors.newFixedThreadPool(6);
+    private final ExecutorService racePool = Executors.newCachedThreadPool();
     private final java.util.concurrent.atomic.AtomicInteger httpSeq = new java.util.concurrent.atomic.AtomicInteger();
     private final Map<String, Integer> activeHttpTokens = new ConcurrentHashMap<>();
     private final WebView web;
@@ -307,7 +308,8 @@ final class LogisticsQueryManager {
     private void runFastHttpLookup(String waybill, String phone4, String forcedComCode,
             boolean allowTaobaoFallback, int reqToken) {
         boolean cleanEmptyFromServer = false;
-        boolean hadTransportOrChallengeError = false;
+        boolean hadRateLimitOrChallenge = false;
+        boolean hadNetworkError = false;
         Result immediate = null;
         try {
             if (!isTokenActive(waybill, reqToken)) return;
@@ -328,38 +330,89 @@ final class LogisticsQueryManager {
                 HttpQueryOutcome directOutcome = queryKuaidi100Http(directCode, directName, waybill, phone4);
                 if (directOutcome.result != null) {
                     immediate = directOutcome.result;
-                } else if (directOutcome.cleanEmpty) {
+                } else if (directOutcome.kind == HttpQueryOutcome.KIND_EMPTY) {
                     cleanEmptyFromServer = true;
+                } else if (directOutcome.kind == HttpQueryOutcome.KIND_RATE_LIMIT) {
+                    hadRateLimitOrChallenge = true;
                 } else {
-                    hadTransportOrChallengeError = true;
+                    hadNetworkError = true;
                 }
             }
 
             if (immediate == null && isTokenActive(waybill, reqToken)) {
                 Map<String, String> candidates = resolveAutoComCouriers(waybill);
+                List<Map.Entry<String, String>> remaining = new ArrayList<>();
                 for (Map.Entry<String, String> entry : candidates.entrySet()) {
-                    if (!isTokenActive(waybill, reqToken) || tried >= 3) break;
-                    String comCode = entry.getKey();
-                    if (!triedCodes.add(comCode)) continue;
-                    tried++;
-                    HttpQueryOutcome outcome = queryKuaidi100Http(comCode, entry.getValue(), waybill, phone4);
-                    if (outcome.result != null) {
-                        immediate = outcome.result;
-                        break;
+                    if (triedCodes.add(entry.getKey()) && remaining.size() < Math.max(0, 3 - tried)) {
+                        remaining.add(entry);
                     }
-                    if (outcome.cleanEmpty) {
-                        cleanEmptyFromServer = true;
-                    } else {
-                        hadTransportOrChallengeError = true;
+                }
+                if (remaining.size() >= 2) {
+                    // True completion-order race of top 2 candidate couriers: returns as soon as either hits!
+                    java.util.concurrent.ExecutorCompletionService<HttpQueryOutcome> ecs =
+                        new java.util.concurrent.ExecutorCompletionService<>(racePool);
+                    List<java.util.concurrent.Future<HttpQueryOutcome>> futures = new ArrayList<>(2);
+                    for (int i = 0; i < 2; i++) {
+                        final Map.Entry<String, String> c = remaining.get(i);
+                        futures.add(ecs.submit(() -> queryKuaidi100Http(c.getKey(), c.getValue(), waybill, phone4)));
                     }
+                    long raceDeadline = SystemClock.elapsedRealtime() + 5200L;
+                    for (int i = 0; i < 2; i++) {
+                        if (!isTokenActive(waybill, reqToken)) break;
+                        long left = Math.max(50L, raceDeadline - SystemClock.elapsedRealtime());
+                        try {
+                            java.util.concurrent.Future<HttpQueryOutcome> done =
+                                ecs.poll(left, java.util.concurrent.TimeUnit.MILLISECONDS);
+                            if (done == null) {
+                                hadNetworkError = true;
+                                break;
+                            }
+                            HttpQueryOutcome outcome = done.get();
+                            if (outcome != null && outcome.result != null) {
+                                immediate = outcome.result;
+                                break;
+                            } else if (outcome != null) {
+                                if (outcome.kind == HttpQueryOutcome.KIND_EMPTY) cleanEmptyFromServer = true;
+                                else if (outcome.kind == HttpQueryOutcome.KIND_RATE_LIMIT) hadRateLimitOrChallenge = true;
+                                else hadNetworkError = true;
+                            }
+                        } catch (Exception ignored) {
+                            hadNetworkError = true;
+                        }
+                    }
+                    for (java.util.concurrent.Future<HttpQueryOutcome> f : futures) {
+                        if (!f.isDone()) f.cancel(true);
+                    }
+                    if (immediate == null && remaining.size() >= 3 && isTokenActive(waybill, reqToken)) {
+                        Map.Entry<String, String> third = remaining.get(2);
+                        HttpQueryOutcome outcome = queryKuaidi100Http(third.getKey(), third.getValue(), waybill, phone4);
+                        if (outcome.result != null) immediate = outcome.result;
+                        else if (outcome.kind == HttpQueryOutcome.KIND_EMPTY) cleanEmptyFromServer = true;
+                        else if (outcome.kind == HttpQueryOutcome.KIND_RATE_LIMIT) hadRateLimitOrChallenge = true;
+                        else hadNetworkError = true;
+                    }
+                } else if (remaining.size() == 1) {
+                    Map.Entry<String, String> only = remaining.get(0);
+                    HttpQueryOutcome outcome = queryKuaidi100Http(only.getKey(), only.getValue(), waybill, phone4);
+                    if (outcome.result != null) immediate = outcome.result;
+                    else if (outcome.kind == HttpQueryOutcome.KIND_EMPTY) cleanEmptyFromServer = true;
+                    else if (outcome.kind == HttpQueryOutcome.KIND_RATE_LIMIT) hadRateLimitOrChallenge = true;
+                    else hadNetworkError = true;
                 }
             }
         } catch (Exception ignored) {
-            hadTransportOrChallengeError = true;
+            hadNetworkError = true;
         }
 
         final Result finalResult = immediate;
+        final boolean hadTransportOrChallengeError = hadRateLimitOrChallenge || hadNetworkError;
         final boolean skipKuaidiWebView = cleanEmptyFromServer && !hadTransportOrChallengeError;
+        final String fallbackHint = hadRateLimitOrChallenge
+            ? "接口限流或触发校验，已自动切备用通道…"
+            : (hadNetworkError ? "网络连接波动，正在尝试备用通道…" : "");
+        final String errSummary = skipKuaidiWebView
+            ? "暂未查到该单号的物流轨迹（可能刚发货尚未揽收）。"
+            : (hadNetworkError && !hadRateLimitOrChallenge ? "网络连接超时，请检查网络后点「刷新」重试。" : "");
         handler.post(() -> {
             if (destroyed || !activeHttpTokens.remove(waybill, reqToken)) return;
             if (finalResult != null) {
@@ -369,14 +422,41 @@ final class LogisticsQueryManager {
             if (skipKuaidiWebView && !allowTaobaoFallback) {
                 if (listener != null) {
                     listener.onFinished(Result.failed(waybill,
-                        "暂未查到该单号的物流轨迹（可能刚发货或快递公司不匹配，可点「换快递」重试）。"));
+                        "暂未查到该单号的物流轨迹（可能刚发货尚未揽收，或快递公司不匹配，可点「换快递」重试）。"));
                 }
                 return;
             }
+            if (!fallbackHint.isEmpty() && listener != null) {
+                listener.onProgress(waybill, fallbackHint);
+            }
             int startChannel = skipKuaidiWebView ? CHANNEL_TAOBAO : CHANNEL_KUAIDI100;
-            enqueueWebViewFallback(waybill, phone4, forcedComCode, allowTaobaoFallback, startChannel,
-                skipKuaidiWebView ? "暂未查到该单号的物流轨迹（可能刚发货尚未揽收）。" : "");
+            enqueueWebViewFallback(waybill, phone4, forcedComCode, allowTaobaoFallback, startChannel, errSummary);
         });
+    }
+
+    /** Lightweight synchronous HTTPS probe usable from the home-screen widget refresh. */
+    static Result fastHttpProbe(String rawWaybill, String phone4, String forcedComCode) {
+        String waybill = normalizeWaybill(rawWaybill);
+        if (waybill.isEmpty()) return null;
+        String cleanPhone4 = phone4 == null ? "" : phone4.replaceAll("\\D", "");
+        String cleanCom = forcedComCode == null ? "" : forcedComCode.trim().toLowerCase(Locale.ROOT);
+        String directCode = !cleanCom.isEmpty() ? cleanCom : LogisticsParser.guessComCodeByPrefix(waybill);
+        if (!directCode.isEmpty()) {
+            String directName = !cleanCom.isEmpty()
+                ? LogisticsParser.courierNameForCode(directCode)
+                : LogisticsParser.guessCourierByPrefix(waybill);
+            HttpQueryOutcome outcome = queryKuaidi100HttpStatic(directCode, directName, waybill, cleanPhone4);
+            if (outcome.result != null) return outcome.result;
+        }
+        Map<String, String> auto = resolveAutoComCouriersStatic(waybill);
+        int tried = 0;
+        for (Map.Entry<String, String> entry : auto.entrySet()) {
+            if (entry.getKey().equalsIgnoreCase(directCode)) continue;
+            if (++tried > 2) break;
+            HttpQueryOutcome outcome = queryKuaidi100HttpStatic(entry.getKey(), entry.getValue(), waybill, cleanPhone4);
+            if (outcome.result != null) return outcome.result;
+        }
+        return null;
     }
 
     private void enqueueWebViewFallback(String waybill, String phone4, String forcedComCode,
@@ -396,6 +476,10 @@ final class LogisticsQueryManager {
     }
 
     private Map<String, String> resolveAutoComCouriers(String waybill) {
+        return resolveAutoComCouriersStatic(waybill);
+    }
+
+    private static Map<String, String> resolveAutoComCouriersStatic(String waybill) {
         Map<String, String> candidates = new LinkedHashMap<>();
         String encoded = Uri.encode(waybill);
         // Prefer same-host m.kuaidi100.com endpoint so TLS keep-alive socket is shared with /query.
@@ -427,16 +511,25 @@ final class LogisticsQueryManager {
     }
 
     private static final class HttpQueryOutcome {
-        final Result result;
-        final boolean cleanEmpty;
+        static final int KIND_OK = 0;
+        static final int KIND_EMPTY = 1;
+        static final int KIND_RATE_LIMIT = 2;
+        static final int KIND_NETWORK = 3;
 
-        HttpQueryOutcome(Result result, boolean cleanEmpty) {
+        final Result result;
+        final int kind;
+
+        HttpQueryOutcome(Result result, int kind) {
             this.result = result;
-            this.cleanEmpty = cleanEmpty;
+            this.kind = kind;
         }
     }
 
     private HttpQueryOutcome queryKuaidi100Http(String comCode, String courierName, String waybill, String phone4) {
+        return queryKuaidi100HttpStatic(comCode, courierName, waybill, phone4);
+    }
+
+    private static HttpQueryOutcome queryKuaidi100HttpStatic(String comCode, String courierName, String waybill, String phone4) {
         try {
             String url = "https://m.kuaidi100.com/query?type=" + Uri.encode(comCode)
                 + "&postid=" + Uri.encode(waybill)
@@ -445,7 +538,7 @@ final class LogisticsQueryManager {
             String referer = "https://m.kuaidi100.com/app/query/?nu=" + Uri.encode(waybill);
             String body = httpGet(url, referer, 3500, 4500);
             if (body == null || body.isEmpty()) {
-                return new HttpQueryOutcome(null, false);
+                return new HttpQueryOutcome(null, HttpQueryOutcome.KIND_NETWORK);
             }
             JSONObject json = new JSONObject(body);
             String status = json.optString("status", "");
@@ -454,7 +547,7 @@ final class LogisticsQueryManager {
                 String msg = (phone4 != null && phone4.length() == 4)
                     ? "手机号后4位校验未通过，请核对收件人手机尾号后重试。"
                     : "该快递（如顺丰）需要提供收件人手机后4位才能查询物流。";
-                return new HttpQueryOutcome(Result.phoneTailRequired(waybill, label, msg), false);
+                return new HttpQueryOutcome(Result.phoneTailRequired(waybill, label, msg), HttpQueryOutcome.KIND_OK);
             }
             if ("200".equals(status)) {
                 JSONArray arr = json.optJSONArray("data");
@@ -474,18 +567,22 @@ final class LogisticsQueryManager {
                 boolean isFinish = "3".equals(stateCode) || "4".equals(stateCode);
                 LogisticsParser.Parsed parsed = LogisticsParser.parse(waybill, courierName, nodes, isFinish);
                 if (!parsed.nodes.isEmpty()) {
-                    return new HttpQueryOutcome(Result.found(parsed), false);
+                    return new HttpQueryOutcome(Result.found(parsed), HttpQueryOutcome.KIND_OK);
                 }
-                return new HttpQueryOutcome(null, true);
+                return new HttpQueryOutcome(null, HttpQueryOutcome.KIND_EMPTY);
             }
-            // Status 201 / 400 / 500 with explicit no-data message vs anti-bot/rate-limit
             String msg = json.optString("message", "");
             if ("201".equals(status) || msg.contains("查无结果") || msg.contains("暂无") || msg.contains("参数异常")) {
-                return new HttpQueryOutcome(null, true);
+                return new HttpQueryOutcome(null, HttpQueryOutcome.KIND_EMPTY);
             }
-            return new HttpQueryOutcome(null, false);
+            if ("403".equals(status) || "429".equals(status) || msg.contains("频繁") || msg.contains("验证") || msg.contains("限制")) {
+                return new HttpQueryOutcome(null, HttpQueryOutcome.KIND_RATE_LIMIT);
+            }
+            return new HttpQueryOutcome(null, HttpQueryOutcome.KIND_RATE_LIMIT);
+        } catch (IOException io) {
+            return new HttpQueryOutcome(null, HttpQueryOutcome.KIND_NETWORK);
         } catch (Exception ignored) {
-            return new HttpQueryOutcome(null, false);
+            return new HttpQueryOutcome(null, HttpQueryOutcome.KIND_RATE_LIMIT);
         }
     }
 
@@ -1011,6 +1108,7 @@ final class LogisticsQueryManager {
         queue.clear();
         activeHttpTokens.clear();
         httpPool.shutdownNow();
+        racePool.shutdownNow();
         generation++;
         handler.removeCallbacks(tick);
         if (web.getParent() != null) ((ViewGroup) web.getParent()).removeView(web);

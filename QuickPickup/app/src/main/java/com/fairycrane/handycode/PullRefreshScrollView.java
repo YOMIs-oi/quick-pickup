@@ -56,6 +56,7 @@ final class PullRefreshScrollView extends ScrollView {
                     float dx = ev.getX() - downX;
                     float dy = ev.getY() - downY;
                     if (dy > touchSlop && Math.abs(dy) > Math.abs(dx) * 1.25f) {
+                        SwipeActionRow.closeAnyOpen();
                         pulling = true;
                         downY = ev.getY();
                         getChildAt(0).animate().cancel();

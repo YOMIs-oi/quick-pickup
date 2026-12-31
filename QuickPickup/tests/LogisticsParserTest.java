@@ -17,7 +17,27 @@ public final class LogisticsParserTest {
         testCourierPrefixFallback();
         testNoResultPlaceholderFiltered();
         testSortingAndRelativeTime();
+        testStallDetection();
         System.out.println("LogisticsParserTest: all passed");
+    }
+
+    private static void testStallDetection() {
+        long now = LogisticsParser.parseNodeTimestampMs("2026-12-31 12:00:00", 0L);
+        assertEquals(true, now > 0L, "parse reference now");
+        // 12 hours ago -> not stalled
+        assertEquals(0, LogisticsParser.stalledHours(LogisticsParser.State.IN_TRANSIT, "2026-12-31 00:00:00", now), "12h not stalled");
+        assertEquals("", LogisticsParser.formatStalledLabel(LogisticsParser.State.IN_TRANSIT, "2026-12-31 00:00:00", now), "12h empty label");
+        // 52 hours ago -> stalled 52h
+        assertEquals(52, LogisticsParser.stalledHours(LogisticsParser.State.IN_TRANSIT, "2026-12-29 08:00:00", now), "52h stalled");
+        assertEquals("停滞 52h", LogisticsParser.formatStalledLabel(LogisticsParser.State.IN_TRANSIT, "2026-12-29 08:00:00", now), "52h label");
+        // 96 hours ago -> stalled 4 days
+        assertEquals("停滞 4天", LogisticsParser.formatStalledLabel(LogisticsParser.State.DELIVERING, "2026-12-27 12:00", now), "4d label");
+        // Picked up or arrived never stalled
+        assertEquals(0, LogisticsParser.stalledHours(LogisticsParser.State.PICKED_UP, "2026-12-20 12:00:00", now), "picked up never stalled");
+        assertEquals(0, LogisticsParser.stalledHours(LogisticsParser.State.ARRIVED, "2026-12-20 12:00:00", now), "arrived never stalled");
+        // Short MM-dd HH:mm format across year boundary
+        long jan2 = LogisticsParser.parseNodeTimestampMs("2027-01-02 12:00:00", 0L);
+        assertEquals(72, LogisticsParser.stalledHours(LogisticsParser.State.IN_TRANSIT, "12-30 12:00", jan2), "short date year rollover");
     }
 
     private static void testSortingAndRelativeTime() {

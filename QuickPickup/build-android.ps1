@@ -103,6 +103,8 @@ Invoke-Javac (Join-Path $buildRoot 'javac-tests.log') @('-encoding','UTF-8','--r
     (Join-Path $sourceRoot 'java\com\fairycrane\handycode\ImageFit.java'),
     (Join-Path $sourceRoot 'java\com\fairycrane\handycode\WaybillResultParser.java'),
     (Join-Path $sourceRoot 'java\com\fairycrane\handycode\LogisticsParser.java'),
+    (Join-Path $sourceRoot 'java\com\fairycrane\handycode\ParcelModels.java'),
+    (Join-Path $sourceRoot 'java\com\fairycrane\handycode\BarcodeDecoder.java'),
     (Join-Path $sourceRoot 'java\com\fairycrane\handycode\PddBundleAdapter.java'),
     (Join-Path $sourceRoot 'java\com\fairycrane\handycode\SwitchMotion.java'),
     (Join-Path $sourceRoot 'java\com\fairycrane\handycode\LogoutSites.java'),
@@ -119,11 +121,15 @@ Invoke-Javac (Join-Path $buildRoot 'javac-tests.log') @('-encoding','UTF-8','--r
     (Join-Path $projectRoot 'tests\CustomCodeStoreTest.java'),
     (Join-Path $projectRoot 'tests\ImageFitTest.java'),
     (Join-Path $projectRoot 'tests\WaybillResultParserTest.java'),
-    (Join-Path $projectRoot 'tests\LogisticsParserTest.java'))
+    (Join-Path $projectRoot 'tests\LogisticsParserTest.java'),
+    (Join-Path $projectRoot 'tests\ParcelModelsTest.java'),
+    (Join-Path $projectRoot 'tests\BarcodeDecoderTest.java'))
 Invoke-Checked $java @(('-Djava.io.tmpdir='+$buildRoot),'-cp',$testClasses,'CustomCodeStoreTest')
 Invoke-Checked $java @('-cp',$testClasses,'ImageFitTest')
 Invoke-Checked $java @('-cp',$testClasses,'WaybillResultParserTest')
 Invoke-Checked $java @('-cp',$testClasses,'LogisticsParserTest')
+Invoke-Checked $java @('-cp',$testClasses,'ParcelModelsTest')
+Invoke-Checked $java @('-cp',$testClasses,'BarcodeDecoderTest')
 Invoke-Checked $java @('-cp',$testClasses,'UrlPolicyTest')
 Invoke-Checked $java @('-cp',$testClasses,'PddUrlPolicyTest')
 Invoke-Checked $java @('-cp',$testClasses,'PddBundleAdapterTest')
